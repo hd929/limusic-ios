@@ -1,0 +1,77 @@
+name: iOS signed personal IPA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sign:
+    runs-on: macos-15
+    environment: ios-signing
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: brew install age xcodegen && (cd iosApp && xcodegen generate)
+      - run: ./gradlew -p apple jvmTest
+      - name: Install development identity
+        env:
+          P12: ${{ secrets.IOS_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          PROFILE: ${{ secrets.IOS_PROFILE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          trap 'rm -f signing.p12 profile.mobileprovision profile.plist' EXIT
+          printf '%s' "${P12:?}" | base64 -D > signing.p12
+          printf '%s' "${PROFILE:?}" | base64 -D > profile.mobileprovision
+          security cms -D -i profile.mobileprovision > profile.plist
+          uuid=$(plutil -extract UUID raw -o - profile.plist)
+          team=$(plutil -extract TeamIdentifier.0 raw -o - profile.plist)
+          app=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' profile.plist)
+          [[ "$uuid" =~ ^[A-Fa-f0-9-]{36}$ && "$team" =~ ^[A-Z0-9]{10}$ && "$app" == "$team."* ]]
+          bundle=${app#*.}
+          [[ "$bundle" =~ ^[a-zA-Z0-9.-]+$ ]]
+          profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          mkdir -p "$profiles"
+          cp profile.mobileprovision "$profiles/$uuid.mobileprovision"
+          key="$RUNNER_TEMP/build.keychain-db"
+          pass=$(openssl rand -hex 32)
+          security create-keychain -p "$pass" "$key"
+          security set-keychain-settings -lut 3600 "$key"
+          security unlock-keychain -p "$pass" "$key"
+          security import signing.p12 -k "$key" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$key" >/dev/null
+          security list-keychains -d user -s "$key" "$HOME/Library/Keychains/login.keychain-db"
+          printf 'PROFILE_ID=%s\nTEAM=%s\nBUNDLE=%s\n' "$uuid" "$team" "$bundle" >> "$GITHUB_ENV"
+      - name: Build and verify personal IPA
+        run: |
+          set -euo pipefail
+          xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="$TEAM" PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE" \
+            CODE_SIGN_IDENTITY="Apple Development" PROVISIONING_PROFILE_SPECIFIER="$PROFILE_ID" build
+          mkdir Payload
+          ditto build/Build/Products/Release-iphoneos/iosApp.app Payload/iosApp.app
+          codesign --verify --deep --strict Payload/iosApp.app
+          ditto -c -k --keepParent Payload LiMusic.ipa
+      - name: Encrypt before public artifact upload
+        env:
+          RECIPIENT: ${{ vars.IOS_AGE_RECIPIENT }}
+        run: age -r "${RECIPIENT:?}" -o LiMusic.ipa.age LiMusic.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiMusic-personal
+          path: LiMusic.ipa.age
+          retention-days: 1
+      - if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/build.keychain-db" || true
+          if [[ -n "${PROFILE_ID:-}" ]]; then
+            rm -f "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/$PROFILE_ID.mobileprovision"
+          fi
