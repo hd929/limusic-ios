@@ -7,7 +7,7 @@ permissions:
   contents: read
 concurrency:
   group: apple-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   simulator:
     runs-on: macos-15
@@ -21,6 +21,8 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v5
+        with:
+          cache-read-only: false
       - run: xcodebuild -version && test "$(uname -m)" = arm64
       - run: ./gradlew -p apple jvmTest dependencies --configuration iosSimulatorArm64CompileKlibraries
       - run: ./gradlew -p apple linkDebugFrameworkIosSimulatorArm64
