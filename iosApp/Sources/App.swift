@@ -8,7 +8,7 @@ import LiMusicKit
 final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPickerDelegate {
     var window: UIWindow?
     private lazy var library = LibraryController(host: self)
-    private let player = AVPlayer()
+    let player = AVPlayer()
     private let session = AVAudioSession.sharedInstance()
     private let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     private var clock: Any?

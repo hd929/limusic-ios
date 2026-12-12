@@ -32,3 +32,23 @@ targets:
           ./gradlew -p apple embedAndSignAppleFrameworkForXcode
     scheme:
       gatherCoverageData: false
+      testTargets:
+        - iosAppTests
+  iosAppTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+      - path: ../core/media/media3/src/test/resources/audio/reverb_in.wav
+        buildPhase: resources
+      - path: ../core/media/media3/src/test/resources/audio/reverb_ir.wav
+        buildPhase: resources
+    dependencies:
+      - target: iosApp
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.hd929.limusic.tests
+        SWIFT_VERSION: "5.0"
+        ARCHS: arm64
+        FRAMEWORK_SEARCH_PATHS: '$(inherited) $(SRCROOT)/../apple/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)'
