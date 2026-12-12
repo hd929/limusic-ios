@@ -18,7 +18,10 @@ kotlin {
         commonMain {
             kotlin.srcDir("../core/domain/src/commonMain/kotlin")
             kotlin.include("iosport/**", "**/searchResult/songs/Artist.kt", "**/searchResult/songs/Album.kt")
-            dependencies { implementation(libs.kotlinx.serialization.json) }
+            dependencies {
+                implementation(libs.kotlinx.serialization.json)
+                implementation("org.jetbrains.compose.runtime:runtime:${libs.versions.composeMultiplatform.get()}")
+            }
         }
         commonTest.dependencies { implementation(kotlin("test")) }
         iosMain.dependencies {
