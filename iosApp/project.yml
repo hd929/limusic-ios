@@ -1,0 +1,33 @@
+name: iosApp
+options:
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  iosApp:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.hd929.limusic
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        FRAMEWORK_SEARCH_PATHS: '$(inherited) $(SRCROOT)/../apple/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)'
+        OTHER_LDFLAGS: '$(inherited) -ObjC -framework LiMusicKit'
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: LiMusic
+        UILaunchScreen: {}
+        CADisableMinimumFrameDurationOnPhone: true
+        UIBackgroundModes: [audio]
+    preBuildScripts:
+      - name: Link Kotlin framework
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          cd "$SRCROOT/.."
+          ./gradlew -p apple embedAndSignAppleFrameworkForXcode
+    scheme:
+      gatherCoverageData: false

@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.ComposeUIViewController
 import platform.UIKit.UIViewController
+import com.simohypers.limusic.ui.icon.*
 
 interface AudioHost {
     fun pick()
@@ -101,10 +102,10 @@ class LibraryController(private val host: AudioHost) {
                             onValueChangeFinished = { drag?.let { host.seek(it * duration) }; drag = null }
                         )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            TextButton({ move(-1) }, enabled = index > 0) { Text("Prev") }
-                            Button({ host.toggle() }) { Text(if (playing) "Pause" else "Play") }
-                            TextButton({ move(1) }, enabled = index < queue.lastIndex) { Text("Next") }
-                            TextButton({ showQueue = !showQueue }) { Text(if (showQueue) "Home" else "Queue") }
+                            IconButton({ move(-1) }, enabled = index > 0) { Icon(LimusicIcons.SkipPrevious, "Previous") }
+                            FilledIconButton({ host.toggle() }) { Icon(if (playing) LimusicIcons.Pause else LimusicIcons.PlayArrow, if (playing) "Pause" else "Play") }
+                            IconButton({ move(1) }, enabled = index < queue.lastIndex) { Icon(LimusicIcons.SkipNext, "Next") }
+                            IconButton({ showQueue = !showQueue }) { if (showQueue) Text("Home") else Icon(LimusicIcons.QueueMusic, "Queue") }
                         }
                     }
                 }

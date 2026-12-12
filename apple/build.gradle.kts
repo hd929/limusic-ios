@@ -24,6 +24,10 @@ kotlin {
             }
         }
         commonTest.dependencies { implementation(kotlin("test")) }
+        iosMain {
+            kotlin.srcDir("../composeApp/src/commonMain/kotlin/com/simohypers/limusic/ui/icon")
+            kotlin.include("iosport/**", "LimusicIcons.kt", "SkipNext.kt", "SkipPrevious.kt", "PlayArrow.kt", "Pause.kt", "QueueMusic.kt")
+        }
         iosMain.dependencies {
             implementation(libs.compose.ui)
             implementation(libs.compose.material3)

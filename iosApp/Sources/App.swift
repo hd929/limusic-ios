@@ -1,0 +1,174 @@
+import UIKit
+import UniformTypeIdentifiers
+import AVFoundation
+import MediaPlayer
+import LiMusicKit
+
+@main
+final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPickerDelegate {
+    var window: UIWindow?
+    private lazy var library = LibraryController(host: self)
+    private let player = AVPlayer()
+    private let session = AVAudioSession.sharedInstance()
+    private let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    private var clock: Any?
+    private var observation: NSKeyValueObservation?
+    private var resumeAfterInterruption = false
+    private var metadata: [String: Any] = [:]
+
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        self.window = window
+        window.rootViewController = library.screen()
+        window.makeKeyAndVisible()
+        configureControls()
+        clock = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2),
+                                               queue: .main) { [weak self] _ in self?.refresh() }
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(end), name: .AVPlayerItemDidPlayToEndTime, object: nil)
+        center.addObserver(self, selector: #selector(interruption), name: AVAudioSession.interruptionNotification, object: session)
+        center.addObserver(self, selector: #selector(route), name: AVAudioSession.routeChangeNotification, object: session)
+        Task { @MainActor in
+            do {
+                for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).sorted(by: { $0.path < $1.path }) {
+                    await index(file)
+                }
+            } catch { library.report(message: "Unable to read the library.") }
+        }
+        return true
+    }
+
+    func pick() {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.audio], asCopy: true)
+        picker.allowsMultipleSelection = true
+        picker.delegate = self
+        window?.rootViewController?.present(picker, animated: true)
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        Task { @MainActor in
+            library.report(message: "")
+            for url in urls {
+                let target = folder.appendingPathComponent(url.lastPathComponent)
+                do {
+                    try await Task.detached(priority: .utility) {
+                        try FileManager.default.copyItem(at: url, to: target)
+                    }.value
+                    await index(target)
+                } catch { library.report(message: "Import failed. Check free space and duplicate filenames.") }
+            }
+        }
+    }
+
+    private func index(_ url: URL) async {
+        let asset = AVURLAsset(url: url)
+        guard (try? await asset.load(.isPlayable)) == true else {
+            library.report(message: "Unsupported audio file.")
+            return
+        }
+        let tags = (try? await asset.load(.commonMetadata)) ?? []
+        func read(_ key: AVMetadataKey) async -> String? {
+            guard let tag = AVMetadataItem.metadataItems(from: tags, withKey: key, keySpace: .common).first else { return nil }
+            return try? await tag.load(.stringValue)
+        }
+        let title = await read(.commonKeyTitle) ?? url.deletingPathExtension().lastPathComponent
+        let artist = await read(.commonKeyArtist) ?? ""
+        let album = await read(.commonKeyAlbumName) ?? ""
+        library.add(id: url.lastPathComponent, title: title, artist: artist, album: album)
+    }
+
+    func start(id: String, title: String, artist: String) {
+        let item = AVPlayerItem(url: folder.appendingPathComponent(id))
+        metadata = [MPMediaItemPropertyTitle: title, MPMediaItemPropertyArtist: artist]
+        observation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            DispatchQueue.main.async {
+                guard let self, self.player.currentItem === item else { return }
+                if item.status == .failed { self.library.report(message: "Playback failed.") }
+                self.refresh()
+            }
+        }
+        player.replaceCurrentItem(with: item)
+        play()
+    }
+
+    private func play() {
+        do {
+            try session.setCategory(.playback)
+            try session.setActive(true)
+            if let item = player.currentItem, item.duration.isNumeric, item.currentTime() >= item.duration {
+                player.seek(to: .zero)
+            }
+            player.play()
+        } catch { library.report(message: "Audio session unavailable.") }
+        refresh()
+    }
+
+    private func pause() {
+        player.pause()
+        refresh()
+    }
+
+    func toggle() { player.rate == 0 ? play() : pause() }
+
+    func seek(seconds: Double) {
+        guard seconds.isFinite, let total = player.currentItem?.duration.seconds, total.isFinite else { return }
+        player.seek(to: CMTime(seconds: min(total, max(0, seconds)), preferredTimescale: 600))
+    }
+
+    private func refresh() {
+        guard let item = player.currentItem else { return }
+        let time = item.currentTime().seconds
+        let duration = item.duration.seconds
+        let elapsed = time.isFinite ? time : 0
+        library.update(active: player.rate != 0, elapsed: elapsed, length: duration.isFinite ? duration : 0)
+        metadata[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
+        metadata[MPNowPlayingInfoPropertyPlaybackRate] = player.rate
+        if duration.isFinite { metadata[MPMediaItemPropertyPlaybackDuration] = duration }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = metadata
+    }
+
+    @objc private func end(_ note: Notification) {
+        guard let item = note.object as? AVPlayerItem, item === player.currentItem else { return }
+        if !library.move(delta: 1) { pause(); player.seek(to: .zero) }
+    }
+
+    @objc private func route(_ note: Notification) {
+        if note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+            DispatchQueue.main.async { self.resumeAfterInterruption = false; self.pause() }
+        }
+    }
+
+    @objc private func interruption(_ note: Notification) {
+        if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
+            resumeAfterInterruption = player.rate != 0
+            pause()
+        } else {
+            let flags = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            if resumeAfterInterruption && AVAudioSession.InterruptionOptions(rawValue: flags).contains(.shouldResume) { play() }
+            resumeAfterInterruption = false
+        }
+    }
+
+    private func configureControls() {
+        let remote = MPRemoteCommandCenter.shared()
+        func bind(_ command: MPRemoteCommand, _ action: @escaping (MPRemoteCommandEvent) -> Bool) {
+            command.isEnabled = true
+            command.addTarget { event in
+                let run = { self.player.currentItem != nil && action(event) }
+                let ok = Thread.isMainThread ? run() : DispatchQueue.main.sync(execute: run)
+                return ok ? .success : .commandFailed
+            }
+        }
+        bind(remote.playCommand) { _ in self.play(); return true }
+        bind(remote.pauseCommand) { _ in self.pause(); return true }
+        bind(remote.togglePlayPauseCommand) { _ in self.toggle(); return true }
+        bind(remote.nextTrackCommand) { _ in self.library.move(delta: 1) }
+        bind(remote.previousTrackCommand) { _ in self.library.move(delta: -1) }
+        bind(remote.changePlaybackPositionCommand) { event in
+            guard let position = event as? MPChangePlaybackPositionCommandEvent else { return false }
+            self.seek(seconds: position.positionTime)
+            return true
+        }
+    }
+}
