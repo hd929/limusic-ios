@@ -1,0 +1,26 @@
+name: iOS unsigned
+on:
+  push:
+    branches: ['ios/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: apple-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - run: xcodebuild -version && test "$(uname -m)" = arm64
+      - run: ./gradlew -p apple jvmTest dependencies --configuration iosSimulatorArm64CompileKlibraries
+      - run: ./gradlew -p apple linkDebugFrameworkIosSimulatorArm64
