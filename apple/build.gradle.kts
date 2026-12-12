@@ -12,6 +12,7 @@ kotlin {
         it.binaries.framework {
             baseName = "LiMusicKit"
             isStatic = true
+            binaryOption("bundleId", "io.github.hd929.limusic.kit")
         }
     }
     sourceSets {
@@ -30,6 +31,7 @@ kotlin {
         }
         iosMain.dependencies {
             implementation(libs.compose.ui)
+            implementation("org.jetbrains.compose.foundation:foundation:${libs.versions.composeMultiplatform.get()}")
             implementation(libs.compose.material3)
         }
     }

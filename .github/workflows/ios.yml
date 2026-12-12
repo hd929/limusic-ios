@@ -6,10 +6,14 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: apple-${{ github.ref }}
+  group: ios-build-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  simulator:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        destination: [Simulator, Device]
     runs-on: macos-15
     timeout-minutes: 55
     steps:
@@ -29,14 +33,24 @@ jobs:
           key: konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml', 'apple/build.gradle.kts') }}
       - run: xcodebuild -version && test "$(uname -m)" = arm64
       - run: ./gradlew -p apple jvmTest dependencies --configuration iosSimulatorArm64CompileKlibraries
-      - run: ./gradlew -p apple linkDebugFrameworkIosSimulatorArm64
+      - if: matrix.destination == 'Simulator'
+        run: ./gradlew -p apple linkDebugFrameworkIosSimulatorArm64
       - run: brew install xcodegen && (cd iosApp && xcodegen generate)
       - name: Build for Simulator
+        if: matrix.destination == 'Simulator'
         run: |
           xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp -configuration Debug \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
           ditto -c -k --keepParent build/Build/Products/Debug-iphonesimulator/iosApp.app Simulator.zip
+      - uses: actions/upload-artifact@v4
+        if: matrix.destination == 'Simulator'
+        with:
+          name: LiMusic-Simulator
+          path: Simulator.zip
+          if-no-files-found: error
       - name: Launch on iPhone simulator
+        if: matrix.destination == 'Simulator'
+        timeout-minutes: 10
         run: |
           id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for k,v in json.load(sys.stdin)["devices"].items() if "iOS" in k for d in v if d["name"].startswith("iPhone")))')
           xcrun simctl bootstatus "$id" -b
@@ -45,20 +59,22 @@ jobs:
           sleep 12
           kill -0 "$pid"
           xcrun simctl io "$id" screenshot Home.png
+          xcrun simctl shutdown "$id"
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && matrix.destination == 'Simulator'
         with:
-          name: LiMusic-Simulator
+          name: Simulator-checks
           path: |
-            Simulator.zip
             Home.png
             apple/build/test-results/jvmTest/*.xml
       - name: Compile unsigned device app
+        if: matrix.destination == 'Device'
         run: |
           xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp -configuration Debug \
             -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
           ditto -c -k --keepParent build/Build/Products/Debug-iphoneos/iosApp.app Device.zip
       - uses: actions/upload-artifact@v4
+        if: matrix.destination == 'Device'
         with:
           name: LiMusic-Device-unsigned
           path: Device.zip

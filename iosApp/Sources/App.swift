@@ -14,6 +14,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
     private var clock: Any?
     private var observation: NSKeyValueObservation?
     private var resumeAfterInterruption = false
+    private var requestedPlayback = false
     private var metadata: [String: Any] = [:]
 
     func application(_ application: UIApplication,
@@ -24,7 +25,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
         window.makeKeyAndVisible()
         configureControls()
         clock = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2),
-                                               queue: .main) { [weak self] _ in self?.refresh() }
+                                               queue: .main) { [weak self] _ in self?.refresh(publish: false) }
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(end), name: .AVPlayerItemDidPlayToEndTime, object: nil)
         center.addObserver(self, selector: #selector(interruption), name: AVAudioSession.interruptionNotification, object: session)
@@ -99,12 +100,14 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
             if let item = player.currentItem, item.duration.isNumeric, item.currentTime() >= item.duration {
                 player.seek(to: .zero)
             }
+            requestedPlayback = true
             player.play()
         } catch { library.report(message: "Audio session unavailable.") }
         refresh()
     }
 
     private func pause() {
+        requestedPlayback = false
         player.pause()
         refresh()
     }
@@ -113,15 +116,19 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
 
     func seek(seconds: Double) {
         guard seconds.isFinite, let total = player.currentItem?.duration.seconds, total.isFinite else { return }
-        player.seek(to: CMTime(seconds: min(total, max(0, seconds)), preferredTimescale: 600))
+        player.seek(to: CMTime(seconds: min(total, max(0, seconds)), preferredTimescale: 600)) { [weak self] finished in
+            if finished { DispatchQueue.main.async { self?.refresh() } }
+        }
     }
 
-    private func refresh() {
+    private func refresh(publish: Bool = true) {
         guard let item = player.currentItem else { return }
         let time = item.currentTime().seconds
         let duration = item.duration.seconds
         let elapsed = time.isFinite ? time : 0
         library.update(active: player.rate != 0, elapsed: elapsed, length: duration.isFinite ? duration : 0)
+        // Now Playing extrapolates elapsed time from the published rate.
+        guard publish else { return }
         metadata[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
         metadata[MPNowPlayingInfoPropertyPlaybackRate] = player.rate
         if duration.isFinite { metadata[MPMediaItemPropertyPlaybackDuration] = duration }
@@ -130,7 +137,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
 
     @objc private func end(_ note: Notification) {
         guard let item = note.object as? AVPlayerItem, item === player.currentItem else { return }
-        if !library.move(delta: 1) { pause(); player.seek(to: .zero) }
+        if !library.move(delta: 1) { pause(); seek(seconds: 0) }
     }
 
     @objc private func route(_ note: Notification) {
@@ -141,7 +148,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
 
     @objc private func interruption(_ note: Notification) {
         if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
-            resumeAfterInterruption = player.rate != 0
+            resumeAfterInterruption = requestedPlayback
             pause()
         } else {
             let flags = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0

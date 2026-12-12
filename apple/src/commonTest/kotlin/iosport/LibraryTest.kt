@@ -10,6 +10,13 @@ class LibraryTest {
         assertFalse(entry.matches("spring winter"))
     }
 
+    @Test fun timeLabels() {
+        assertEquals("0:00", playbackTime(Double.NaN))
+        assertEquals("0:00", playbackTime(-1.0))
+        assertEquals("1:01", playbackTime(61.99))
+        assertEquals("70:09", playbackTime(4209.0))
+    }
+
     @Test fun boundaries() {
         assertNull(adjacent(-1, 0, 1))
         assertNull(adjacent(0, 3, -1))
