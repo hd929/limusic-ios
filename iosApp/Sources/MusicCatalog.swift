@@ -20,7 +20,7 @@ enum MusicCatalog {
         id.utf8.count == 11 && id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil
     }
 
-    static func post(_ method: String, _ fields: Object, apple: Bool = false) async throws -> Object {
+    static func post(_ method: String, _ fields: Object) async throws -> Object {
         var request = URLRequest(url: URL(string: origin + "/youtubei/v1/" + method + "?prettyPrint=false")!)
         request.httpMethod = "POST"
         request.timeoutInterval = 12
@@ -28,15 +28,10 @@ enum MusicCatalog {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(origin, forHTTPHeaderField: "Origin")
         request.setValue(origin + "/", forHTTPHeaderField: "Referer")
-        request.setValue(apple ? "101" : "67", forHTTPHeaderField: "X-YouTube-Client-Name")
-        request.setValue(apple ? "0.1" : version, forHTTPHeaderField: "X-YouTube-Client-Version")
+        request.setValue("67", forHTTPHeaderField: "X-YouTube-Client-Name")
+        request.setValue(version, forHTTPHeaderField: "X-YouTube-Client-Version")
         var body = fields
         body["context"] = ["client": ["clientName": "WEB_REMIX", "clientVersion": version, "hl": "vi", "gl": "VN"]]
-        if apple {
-            body["context"] = ["client": ["clientName": "VISIONOS", "clientVersion": "0.1",
-                "hl": "vi", "gl": "VN", "osName": "visionOS", "osVersion": "1.3.21O771",
-                "deviceMake": "Apple", "deviceModel": "RealityDevice14,1"]]
-        }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200,
@@ -88,7 +83,7 @@ enum MusicCatalog {
 
     static func stream(_ id: String) async throws -> URL? {
         guard valid(id) else { return nil }
-        let root = try await post("player", ["videoId": id], apple: true)
+        let root = try await post("player", ["videoId": id])
         return playable(root)
     }
 

@@ -20,10 +20,12 @@ import FoundationNetworking
             let songs = try await MusicCatalog.search("V-Pop")
             print("Live search count \(songs.count)")
             guard let song = songs.first else { return }
-            let responseData = try await MusicCatalog.post("player", ["videoId": song.id], apple: true)
-            let status = responseData["playabilityStatus"] as? MusicCatalog.Object
-            print("Playback status: \(status?["status"] as? String ?? "unknown")")
-            guard let url = MusicCatalog.playable(responseData) else {
+            let embed = URL(string: "https://www.youtube.com/embed/\(song.id)?playsinline=1")!
+            var embedRequest = URLRequest(url: embed)
+            embedRequest.setValue("https://io.github.hd929.limusic/", forHTTPHeaderField: "Referer")
+            let (page, embedResponse) = try await URLSession.shared.data(for: embedRequest)
+            print("Embed HTTP \((embedResponse as? HTTPURLResponse)?.statusCode ?? 0), player markup: \(String(decoding: page, as: UTF8.self).contains("player"))")
+            guard let url = try await MusicCatalog.stream(song.id) else {
                 print("Direct URL unavailable, web player required")
                 return
             }

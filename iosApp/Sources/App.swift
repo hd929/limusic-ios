@@ -112,6 +112,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
 
     private var searchJob: Task<Void, Never>?
     private var streamJob: Task<Void, Never>?
+    private var startupDeadline: Task<Void, Never>?
     private var selectedVideo: String?
     private var waitingForStream = false
     private var webOnly = false
@@ -154,6 +155,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
 
     private func presentMusic(_ page: MusicBrowser) {
         guard let root = window?.rootViewController, root.presentedViewController == nil else { return }
+        startupDeadline?.cancel()
         pause()
         resumeAfterInterruption = false
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -165,6 +167,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
     private func fallback(_ id: String) {
         guard selectedVideo == id else { return }
         waitingForStream = false
+        startupDeadline?.cancel()
         webOnly = true
         observation = nil
         player.replaceCurrentItem(with: nil)
@@ -175,6 +178,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
 
     func start(id: String, title: String, artist: String) {
         streamJob?.cancel()
+        startupDeadline?.cancel()
         observation = nil
         player.pause()
         requestedPlayback = false
@@ -199,6 +203,12 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
             waitingForStream = false
             library.report(message: "")
             loadTrack(url, title, artist)
+            startupDeadline = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
+                guard !Task.isCancelled, let self, self.selectedVideo == video,
+                      self.requestedPlayback, self.player.currentTime().seconds < 0.1 else { return }
+                self.fallback(video)
+            }
         }
     }
 
@@ -237,7 +247,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
     }
 
     func toggle() {
-        if let video = selectedVideo, webOnly || (waitingForStream && streamJob?.isCancelled == true) {
+        if let video = selectedVideo, webOnly {
             fallback(video)
         } else if !waitingForStream, player.currentItem != nil {
             player.rate == 0 ? play() : pause()
@@ -267,6 +277,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
 
     @objc private func end(_ note: Notification) {
         guard let item = note.object as? AVPlayerItem, item === player.currentItem else { return }
+        startupDeadline?.cancel()
         if !library.move(delta: 1) { pause(); seek(seconds: 0) }
     }
 

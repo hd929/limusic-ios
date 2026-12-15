@@ -28,9 +28,15 @@ final class MusicBrowser: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "YouTube Music"
+        title = page == external ? "YouTube Music" : nil
         navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(closePage))
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Mở ngoài", style: .plain, target: self, action: #selector(openOutside))
+        if page != external {
+            let button = UIButton(type: .system)
+            button.setTitle("YouTube Music ↗", for: .normal)
+            button.addTarget(self, action: #selector(openMusic), for: .touchUpInside)
+            navigationItem.titleView = button
+        }
         view.backgroundColor = .black
         web.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(web)
@@ -51,6 +57,10 @@ final class MusicBrowser: UIViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if navigationController?.presentingViewController == nil { web.pauseAllMediaPlayback(completionHandler: nil) }
+    }
+
+    @objc private func openMusic() {
+        web.load(URLRequest(url: external))
     }
 
     @objc private func closePage() {
