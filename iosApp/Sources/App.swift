@@ -1,4 +1,5 @@
 import UIKit
+import ImageIO
 import UniformTypeIdentifiers
 import AVFoundation
 import MediaPlayer
@@ -35,7 +36,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
                 for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).sorted(by: { $0.path < $1.path }) {
                     await index(file)
                 }
-            } catch { library.report(message: "Unable to read the library.") }
+            } catch { library.report(message: "Không thể đọc thư viện.") }
         }
         return true
     }
@@ -57,15 +58,28 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
                         try FileManager.default.copyItem(at: url, to: target)
                     }.value
                     await index(target)
-                } catch { library.report(message: "Import failed. Check free space and duplicate filenames.") }
+                } catch { library.report(message: "Không thể thêm nhạc. Hãy kiểm tra dung lượng trống và tên tệp trùng.") }
             }
         }
+    }
+
+    private let artworkCache: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        cache.totalCostLimit = 24 * 1024 * 1024
+        return cache
+    }()
+
+    func localHour() -> Int32 { Int32(Calendar.current.component(.hour, from: Date())) }
+
+    func artwork(id: String) -> String? {
+        guard let data = artworkCache.object(forKey: id as NSString) else { return nil }
+        return (data as Data).base64EncodedString()
     }
 
     private func index(_ url: URL) async {
         let asset = AVURLAsset(url: url)
         guard (try? await asset.load(.isPlayable)) == true else {
-            library.report(message: "Unsupported audio file.")
+            library.report(message: "Tệp âm thanh không được hỗ trợ.")
             return
         }
         let tags = (try? await asset.load(.commonMetadata)) ?? []
@@ -76,6 +90,23 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
         let title = await read(.commonKeyTitle) ?? url.deletingPathExtension().lastPathComponent
         let artist = await read(.commonKeyArtist) ?? ""
         let album = await read(.commonKeyAlbumName) ?? ""
+        if let tag = AVMetadataItem.metadataItems(from: tags, withKey: .commonKeyArtwork, keySpace: .common).first,
+           let data = try? await tag.load(.dataValue) {
+            let thumbnail = await Task.detached(priority: .utility) { () -> Data? in
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 640
+                ]
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                      let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+                else { return nil }
+                return UIImage(cgImage: image).jpegData(compressionQuality: 0.84)
+            }.value
+            if let thumbnail {
+                artworkCache.setObject(thumbnail as NSData, forKey: url.lastPathComponent as NSString, cost: thumbnail.count)
+            }
+        }
         library.add(id: url.lastPathComponent, title: title, artist: artist, album: album)
     }
 
@@ -85,7 +116,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
         observation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             DispatchQueue.main.async {
                 guard let self, self.player.currentItem === item else { return }
-                if item.status == .failed { self.library.report(message: "Playback failed.") }
+                if item.status == .failed { self.library.report(message: "Không thể phát bài hát.") }
                 self.refresh()
             }
         }
@@ -102,7 +133,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
             }
             requestedPlayback = true
             player.play()
-        } catch { library.report(message: "Audio session unavailable.") }
+        } catch { library.report(message: "Không thể mở phiên âm thanh.") }
         refresh()
     }
 

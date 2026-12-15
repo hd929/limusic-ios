@@ -1,6 +1,9 @@
 package iosport
 
 import androidx.compose.foundation.*
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import kotlin.io.encoding.Base64
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -11,9 +14,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
-import platform.Foundation.NSDateFormatter
-import platform.Foundation.NSDate
-import platform.Foundation.NSLocale
 import platform.Foundation.NSUserDefaults
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,6 +28,8 @@ import platform.UIKit.UIViewController
 import com.simohypers.limusic.ui.icon.*
 
 interface AudioHost {
+    fun localHour(): Int
+    fun artwork(id: String): String?
     fun pick()
     fun start(id: String, title: String, artist: String)
     fun toggle()
@@ -114,10 +116,7 @@ class LibraryController(private val host: AudioHost) {
             var showQueue by remember { mutableStateOf(false) }
             val current = queue.getOrNull(index)
             val greeting = remember {
-                val formatter = NSDateFormatter()
-                formatter.locale = NSLocale(localeIdentifier = "en_US_POSIX")
-                formatter.dateFormat = "HH"
-                when (formatter.stringFromDate(NSDate()).toIntOrNull() ?: 12) {
+                when (host.localHour()) {
                     in 0..4 -> "Chào buổi khuya"
                     in 5..11 -> "Chào buổi sáng"
                     in 12..17 -> "Chào buổi chiều"
@@ -131,7 +130,7 @@ class LibraryController(private val host: AudioHost) {
                 when {
                     showQueue -> queue
                     tab == 1 -> library.filter { it.matches(query) }
-                    album != null -> albums[album].orEmpty()
+                    album != null -> albums[album.orEmpty()].orEmpty()
                     filter == 1 -> library.filter { it.id in liked }
                     filter == 2 -> {
                         val byId = library.associateBy { it.id }
@@ -184,7 +183,7 @@ class LibraryController(private val host: AudioHost) {
                                             items(albums.keys.toList()) { name ->
                                                 val first = albums.getValue(name).first()
                                                 Column(Modifier.width(142.dp).clickable { album = name }) {
-                                                    Cover(name, Modifier.size(142.dp))
+                                                    Cover(first, Modifier.size(142.dp))
                                                     Caption(name, first.performer.name, Modifier.padding(top = 8.dp))
                                                 }
                                             }
@@ -195,7 +194,7 @@ class LibraryController(private val host: AudioHost) {
                                     item {
                                         Column(Modifier.fillMaxWidth().padding(24.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Cover("LiMusic", Modifier.widthIn(max = 234.dp).fillMaxWidth().aspectRatio(1f))
+                                            Cover(null, Modifier.widthIn(max = 234.dp).fillMaxWidth().aspectRatio(1f))
                                             Spacer(Modifier.height(22.dp))
                                             Text(when {
                                                 library.isEmpty() -> "Thêm nhạc vào LiMusic"
@@ -234,7 +233,7 @@ class LibraryController(private val host: AudioHost) {
                                             select(i)
                                         }.padding(start = 16.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                                             verticalAlignment = Alignment.CenterVertically) {
-                                            Cover(item.seed(), Modifier.size(52.dp))
+                                            Cover(item, Modifier.size(52.dp))
                                             Caption(item.title, item.performer.name.ifBlank { item.record.name },
                                                 Modifier.weight(1f).padding(horizontal = 12.dp), item == current)
                                             Heart(item)
@@ -247,7 +246,7 @@ class LibraryController(private val host: AudioHost) {
                             Column(Modifier.padding(horizontal = 10.dp).clip(RoundedCornerShape(18.dp))
                                 .background(CardBg).clickable { expanded = true }) {
                                 Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Cover(current.seed(), Modifier.size(46.dp))
+                                    Cover(current, Modifier.size(46.dp))
                                     Caption(current.title, current.performer.name, Modifier.weight(1f).padding(horizontal = 10.dp))
                                     Transport(false)
                                 }
@@ -277,7 +276,7 @@ class LibraryController(private val host: AudioHost) {
                                     Icon(LimusicIcons.QueueMusic, "Hàng đợi")
                                 }
                             }
-                            Cover(current.seed(), Modifier.widthIn(max = 370.dp).fillMaxWidth().aspectRatio(1f))
+                            Cover(current, Modifier.widthIn(max = 370.dp).fillMaxWidth().aspectRatio(1f))
                             Spacer(Modifier.height(24.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Caption(current.title, current.performer.name, Modifier.weight(1f), large = true)
@@ -301,6 +300,18 @@ class LibraryController(private val host: AudioHost) {
                 }
             }
         }
+    }
+
+    @Composable
+    private fun Cover(item: Entry?, modifier: Modifier) {
+        val image = remember(item) {
+            item?.let { host.artwork(it.id) }?.let { encoded ->
+                runCatching { org.jetbrains.skia.Image.makeFromEncoded(Base64.decode(encoded)).toComposeImageBitmap() }.getOrNull()
+            }
+        }
+        if (image != null) {
+            Image(image, null, modifier.clip(RoundedCornerShape(12)), contentScale = ContentScale.Crop)
+        } else Placeholder(item?.seed() ?: "LiMusic", modifier)
     }
 }
 
@@ -329,7 +340,7 @@ private fun Caption(title: String, artist: String, modifier: Modifier, active: B
 }
 
 @Composable
-private fun Cover(seed: String, modifier: Modifier) {
+private fun Placeholder(seed: String, modifier: Modifier) {
     val hue = if (seed == "LiMusic") 344f else (seed.hashCode() and 65535) % 360f
     Box(modifier.clip(RoundedCornerShape(12)).background(Brush.linearGradient(listOf(
         Color.hsv(hue, .74f, .96f), Color.hsv((hue + 325f) % 360f, .9f, .48f), CardBg
