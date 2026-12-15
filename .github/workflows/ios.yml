@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ios-ipa-${{ github.ref }}
+  group: ios-cross-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   build:
@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         destination: [Simulator, Device]
-    runs-on: macos-26
+    runs-on: ${{ matrix.destination == 'Device' && 'macos-15-intel' || 'macos-26' }}
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@v6
@@ -37,7 +37,7 @@ jobs:
         with:
           path: ~/.konan
           key: konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml', 'apple/build.gradle.kts') }}
-      - run: xcodebuild -version && test "$(uname -m)" = arm64
+      - run: xcodebuild -version && uname -m
       - run: ./gradlew -p apple jvmTest dependencies --configuration iosSimulatorArm64CompileKlibraries
       - if: matrix.destination == 'Simulator'
         run: ./gradlew -p apple linkDebugFrameworkIosSimulatorArm64
