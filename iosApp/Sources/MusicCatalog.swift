@@ -1,0 +1,106 @@
+// Adapted from core/service/kotlinYtmusicScraper (Ytmusic.search/player,
+// YouTube.FILTER_SONG and SearchPage). Anonymous requests only.
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+struct OnlineSong {
+    let id: String
+    let title: String
+    let artist: String
+    let image: URL?
+}
+
+enum MusicCatalog {
+    typealias Object = [String: Any]
+    static let origin = "https://music.youtube.com"
+    static let version = "1.20260304.03.00"
+    static func valid(_ id: String) -> Bool {
+        id.utf8.count == 11 && id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil
+    }
+
+    static func post(_ method: String, _ fields: Object) async throws -> Object {
+        var request = URLRequest(url: URL(string: origin + "/youtubei/v1/" + method + "?prettyPrint=false")!)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 12
+        request.httpShouldHandleCookies = false
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(origin, forHTTPHeaderField: "Origin")
+        request.setValue(origin + "/", forHTTPHeaderField: "Referer")
+        request.setValue("67", forHTTPHeaderField: "X-YouTube-Client-Name")
+        request.setValue(version, forHTTPHeaderField: "X-YouTube-Client-Version")
+        var body = fields
+        body["context"] = ["client": ["clientName": "WEB_REMIX", "clientVersion": version, "hl": "vi", "gl": "VN"]]
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let root = try JSONSerialization.jsonObject(with: data) as? Object else {
+            throw URLError(.badServerResponse)
+        }
+        return root
+    }
+
+    static func search(_ query: String) async throws -> [OnlineSong] {
+        let root = try await post("search", ["query": query, "params": "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"])
+        return try songs(root)
+    }
+
+    static func songs(_ root: Object) throws -> [OnlineSong] {
+        guard let contents = root["contents"] as? Object else { throw URLError(.cannotParseResponse) }
+        var songs = [OnlineSong]()
+        var seen = Set<String>()
+        func visit(_ value: Any) {
+            guard songs.count < 30 else { return }
+            if let list = value as? [Any] { list.forEach(visit); return }
+            guard let obj = value as? Object else { return }
+            guard let row = obj["musicResponsiveListItemRenderer"] as? Object else {
+                obj.values.forEach(visit)
+                return
+            }
+            let columns = (row["flexColumns"] as? [Object] ?? []).map { col -> [Object] in
+                let renderer = col["musicResponsiveListItemFlexColumnRenderer"] as? Object
+                let text = renderer?["text"] as? Object
+                return text?["runs"] as? [Object] ?? []
+            }
+            guard let first = columns.first?.first, let title = first["text"] as? String, !title.isEmpty else { return }
+            let nav = first["navigationEndpoint"] as? Object
+            let watch = nav?["watchEndpoint"] as? Object
+            let details = row["playlistItemData"] as? Object
+            guard let id = (details?["videoId"] ?? watch?["videoId"]) as? String,
+                  valid(id), seen.insert(id).inserted else { return }
+            let artist = columns.dropFirst().first?.first?["text"] as? String ?? ""
+            let thumb = row["thumbnail"] as? Object
+            let renderer = thumb?["musicThumbnailRenderer"] as? Object
+            let group = renderer?["thumbnail"] as? Object
+            let images = group?["thumbnails"] as? [Object]
+            let image = (images?.last?["url"] as? String).flatMap { URL(string: $0) }
+            songs.append(OnlineSong(id: id, title: title, artist: artist, image: image))
+        }
+        visit(contents)
+        return songs
+    }
+
+    static func stream(_ id: String) async throws -> URL? {
+        guard valid(id) else { return nil }
+        let root = try await post("player", ["videoId": id])
+        return playable(root)
+    }
+
+    static func playable(_ root: Object) -> URL? {
+        guard let status = root["playabilityStatus"] as? Object, status["status"] as? String == "OK",
+              let data = root["streamingData"] as? Object else { return nil }
+        func trusted(_ value: Any?) -> URL? {
+            guard let s = value as? String, let u = URL(string: s), u.scheme == "https",
+                  u.host?.hasSuffix(".googlevideo.com") == true else { return nil }
+            return u
+        }
+        let formats = (data["adaptiveFormats"] as? [Object] ?? []).sorted {
+            ($0["bitrate"] as? Int ?? 0) > ($1["bitrate"] as? Int ?? 0)
+        }
+        for format in formats where (format["mimeType"] as? String)?.hasPrefix("audio/mp4") == true {
+            if let url = trusted(format["url"]) { return url }
+        }
+        return trusted(data["hlsManifestUrl"])
+    }
+}

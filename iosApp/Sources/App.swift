@@ -110,12 +110,105 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
         library.add(id: url.lastPathComponent, title: title, artist: artist, album: album)
     }
 
+    private var searchJob: Task<Void, Never>?
+    private var streamJob: Task<Void, Never>?
+    private var selectedVideo: String?
+    private var waitingForStream = false
+    private var webOnly = false
+
+    func search(query: String) {
+        searchJob?.cancel()
+        guard !query.isEmpty else { return }
+        searchJob = Task { @MainActor in
+            do {
+                let songs = try await MusicCatalog.search(query)
+                guard !Task.isCancelled else { return }
+                for song in songs {
+                    library.result(video: song.id, title: song.title, artist: song.artist)
+                }
+                library.finished(failed: false)
+                for song in songs {
+                    guard !Task.isCancelled else { return }
+                    guard let url = song.image, url.scheme == "https", let domain = url.host,
+                          domain.hasSuffix(".googleusercontent.com") || domain.hasSuffix(".ytimg.com") || domain.hasSuffix(".ggpht.com"),
+                          let (bytes, _) = try? await URLSession.shared.data(from: url),
+                          !Task.isCancelled, bytes.count < 2_000_000,
+                          let thumb = UIImage(data: bytes)?.preparingThumbnail(of: CGSize(width: 480, height: 480)),
+                          let jpeg = thumb.jpegData(compressionQuality: 0.85) else { continue }
+                    let key = "yt:" + song.id
+                    artworkCache.setObject(jpeg as NSData, forKey: key as NSString, cost: jpeg.count)
+                    library.coverReady(key: key)
+                }
+            } catch {
+                if !Task.isCancelled { library.finished(failed: true) }
+            }
+        }
+    }
+
+    func webSearch(query: String) {
+        streamJob?.cancel()
+        if waitingForStream { webOnly = true; library.report(message: "") }
+        waitingForStream = false
+        presentMusic(MusicBrowser(query: query))
+    }
+
+    private func presentMusic(_ page: MusicBrowser) {
+        guard let root = window?.rootViewController, root.presentedViewController == nil else { return }
+        pause()
+        resumeAfterInterruption = false
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        let nav = UINavigationController(rootViewController: page)
+        nav.overrideUserInterfaceStyle = .dark
+        root.present(nav, animated: true)
+    }
+
+    private func fallback(_ id: String) {
+        guard selectedVideo == id else { return }
+        waitingForStream = false
+        webOnly = true
+        observation = nil
+        player.replaceCurrentItem(with: nil)
+        library.update(active: false, elapsed: 0, length: 0)
+        library.report(message: "Bài này phát bằng trình phát YouTube. Nhấn phát để mở lại.")
+        presentMusic(MusicBrowser(query: "", video: id))
+    }
+
     func start(id: String, title: String, artist: String) {
-        let item = AVPlayerItem(url: folder.appendingPathComponent(id))
+        streamJob?.cancel()
+        observation = nil
+        player.pause()
+        requestedPlayback = false
+        resumeAfterInterruption = false
+        player.replaceCurrentItem(with: nil)
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        webOnly = false
+        waitingForStream = false
+        selectedVideo = nil
+        guard id.hasPrefix("yt:"), MusicCatalog.valid(String(id.dropFirst(3))) else {
+            loadTrack(folder.appendingPathComponent(id), title, artist)
+            return
+        }
+        let video = String(id.dropFirst(3))
+        selectedVideo = video
+        waitingForStream = true
+        library.report(message: "Đang kết nối YouTube Music…")
+        streamJob = Task { @MainActor in
+            let url = try? await MusicCatalog.stream(video)
+            guard !Task.isCancelled, selectedVideo == video else { return }
+            guard let url else { fallback(video); return }
+            waitingForStream = false
+            library.report(message: "")
+            loadTrack(url, title, artist)
+        }
+    }
+
+    private func loadTrack(_ url: URL, _ title: String, _ artist: String) {
+        let item = AVPlayerItem(url: url)
         metadata = [MPMediaItemPropertyTitle: title, MPMediaItemPropertyArtist: artist]
         observation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             DispatchQueue.main.async {
                 guard let self, self.player.currentItem === item else { return }
+                if item.status == .failed, let video = self.selectedVideo { self.fallback(video); return }
                 if item.status == .failed { self.library.report(message: "Không thể phát bài hát.") }
                 self.refresh()
             }
@@ -143,7 +236,13 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
         refresh()
     }
 
-    func toggle() { player.rate == 0 ? play() : pause() }
+    func toggle() {
+        if let video = selectedVideo, webOnly || (waitingForStream && streamJob?.isCancelled == true) {
+            fallback(video)
+        } else if !waitingForStream, player.currentItem != nil {
+            player.rate == 0 ? play() : pause()
+        }
+    }
 
     func seek(seconds: Double) {
         guard seconds.isFinite, let total = player.currentItem?.duration.seconds, total.isFinite else { return }

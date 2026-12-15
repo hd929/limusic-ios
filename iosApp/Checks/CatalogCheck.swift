@@ -1,0 +1,34 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+@main struct CatalogCheck {
+    static func main() async throws {
+        let fixture = #"{"contents":[{"musicResponsiveListItemRenderer":{"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Bài hát"}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Nghệ sĩ"}]}}}],"playlistItemData":{"videoId":"abc12345678"}}}]}"#
+        let root = try JSONSerialization.jsonObject(with: Data(fixture.utf8)) as! MusicCatalog.Object
+        let rows = try MusicCatalog.songs(root)
+        precondition(rows.count == 1 && rows[0].artist == "Nghệ sĩ" && rows[0].title == "Bài hát")
+        precondition(!MusicCatalog.valid("../bad") && MusicCatalog.valid("abc12345678"))
+        let stream: MusicCatalog.Object = ["playabilityStatus": ["status":"OK"], "streamingData": ["adaptiveFormats":[
+            ["mimeType":"audio/mp4","url":"https://test.googlevideo.com/audio","bitrate":128000],
+            ["mimeType":"audio/mp4","url":"https://example.com/bad","bitrate":256000]]]]
+        precondition(MusicCatalog.playable(stream)?.lastPathComponent == "audio")
+        precondition(MusicCatalog.playable(["playabilityStatus":["status":"ERROR"]]) == nil)
+        print("Catalog fixtures passed")
+        do {
+            let songs = try await MusicCatalog.search("V-Pop")
+            print("Live search count \(songs.count)")
+            guard let song = songs.first else { return }
+            guard let url = try await MusicCatalog.stream(song.id) else {
+                print("Direct URL unavailable, web player required")
+                return
+            }
+            var request = URLRequest(url: url)
+            request.setValue("bytes=0-1023", forHTTPHeaderField:"Range")
+            request.timeoutInterval = 15
+            let (bytes, response) = try await URLSession.shared.data(for: request)
+            print("Media HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0), \(bytes.count) bytes, \(response.mimeType ?? "unknown")")
+        } catch { print("Live service unavailable: \((error as NSError).code)") }
+    }
+}

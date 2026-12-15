@@ -28,6 +28,8 @@ import platform.UIKit.UIViewController
 import com.simohypers.limusic.ui.icon.*
 
 interface AudioHost {
+    fun search(query: String)
+    fun webSearch(query: String)
     fun localHour(): Int
     fun artwork(id: String): String?
     fun pick()
@@ -47,6 +49,41 @@ class LibraryController(private val host: AudioHost) {
     private var position by mutableStateOf(0.0)
     private var duration by mutableStateOf(0.0)
     private var error by mutableStateOf("")
+
+    private val online = mutableStateListOf<Entry>()
+    private var fetching by mutableStateOf(false)
+    private var unavailable by mutableStateOf(false)
+    private val covers = mutableStateMapOf<String, Int>()
+
+    fun coverReady(key: String) { covers[key] = (covers[key] ?: 0) + 1 }
+
+    fun result(video: String, title: String, artist: String) {
+        online.add(Entry("yt:" + video, title, artist, "YouTube Music"))
+    }
+
+    fun finished(failed: Boolean) {
+        fetching = false
+        unavailable = failed
+    }
+
+    private fun searchMusic(text: String) {
+        online.clear()
+        fetching = text.isNotBlank()
+        unavailable = false
+        host.search(text.trim())
+    }
+
+    private fun persist(item: Entry) {
+        if (!item.id.startsWith("yt:")) return
+        prefs.setObject(listOf(item.title, item.performer.name), forKey = item.id)
+    }
+
+    private fun restore(id: String): Entry? {
+        if (!id.startsWith("yt:")) return library.firstOrNull { it.id == id }
+        val fields = prefs.stringArrayForKey(id)?.filterIsInstance<String>() ?: return null
+        if (fields.size != 2) return null
+        return Entry(id, fields[0], fields[1], "YouTube Music")
+    }
 
     fun add(id: String, title: String, artist: String, album: String) {
         if (library.none { it.id == id }) library.add(Entry(id, title, artist, album))
@@ -71,12 +108,14 @@ class LibraryController(private val host: AudioHost) {
         error = ""
         update(false, 0.0, 0.0)
         val item = queue[i]
+        persist(item)
         recent = (listOf(item.id) + (recent - item.id)).take(40)
         prefs.setObject(recent, forKey = "recent")
         host.start(item.id, item.title, item.performer.name)
     }
 
     private fun favorite(item: Entry) {
+        persist(item)
         liked = if (item.id in liked) liked - item.id else liked + item.id
         prefs.setObject(liked, forKey = "liked")
     }
@@ -115,6 +154,14 @@ class LibraryController(private val host: AudioHost) {
             var expanded by remember { mutableStateOf(false) }
             var showQueue by remember { mutableStateOf(false) }
             val current = queue.getOrNull(index)
+            var topic by remember { mutableStateOf("V-Pop") }
+            var submitted by remember { mutableStateOf("") }
+            val remote = tab != 2 && !showQueue
+            val term = if (tab == 0) topic else submitted
+            val focus = androidx.compose.ui.platform.LocalFocusManager.current
+            LaunchedEffect(tab, topic, submitted) {
+                searchMusic(if (tab == 2) "" else term)
+            }
             val greeting = remember {
                 when (host.localHour()) {
                     in 0..4 -> "Chào buổi khuya"
@@ -126,22 +173,17 @@ class LibraryController(private val host: AudioHost) {
             val albums = remember(library.size) {
                 library.filter { it.record.name.isNotBlank() }.groupBy { it.record.name }
             }
-            val results = remember(library.size, tab, query, filter, album, liked, recent, showQueue, queue) {
-                when {
-                    showQueue -> queue
-                    tab == 1 -> library.filter { it.matches(query) }
-                    album != null -> albums[album.orEmpty()].orEmpty()
-                    filter == 1 -> library.filter { it.id in liked }
-                    filter == 2 -> {
-                        val byId = library.associateBy { it.id }
-                        recent.mapNotNull { byId[it] }
-                    }
-                    else -> library.toList()
-                }
+            val results = when {
+                showQueue -> queue
+                remote -> online.toList()
+                album != null -> albums[album.orEmpty()].orEmpty()
+                filter == 1 -> liked.mapNotNull { restore(it) }
+                filter == 2 -> recent.mapNotNull { restore(it) }
+                else -> library.toList()
             }
             val labels = listOf("Trang chủ", "Tìm kiếm", "Thư viện")
             val icons = listOf(LimusicIcons.Home, LimusicIcons.Search, LimusicIcons.LibraryMusic)
-            val filters = listOf("Tất cả", "Yêu thích", "Gần đây")
+            val filters = if (tab == 0) listOf("V-Pop", "K-Pop", "Lofi", "Acoustic", "EDM", "Rap Việt") else listOf("Tất cả", "Yêu thích", "Gần đây")
             Surface(Modifier.fillMaxSize()) {
                 Column(Modifier.safeDrawingPadding().imePadding()) {
                     if (!expanded || current == null) {
@@ -154,28 +196,41 @@ class LibraryController(private val host: AudioHost) {
                             }, Modifier.weight(1f), fontSize = 27.sp, fontWeight = FontWeight.Bold,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (showQueue) TextButton({ showQueue = false }) { Text("Xong") }
-                            else IconButton({ host.pick() }) { Icon(LimusicIcons.Add, "Thêm nhạc") }
+                            else if (tab == 0) IconButton({ tab = 1 }) { Icon(LimusicIcons.Search, "Tìm nhạc") }
+                            else if (tab == 2) IconButton({ host.pick() }) { Icon(LimusicIcons.Add, "Thêm nhạc") }
                         }
                         if (!showQueue && tab == 1) {
+                            val submit = {
+                                focus.clearFocus()
+                                if (submitted == query.trim()) searchMusic(submitted)
+                                else submitted = query.trim()
+                            }
                             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                                placeholder = { Text("Bài hát, album hoặc nghệ sĩ") },
-                                leadingIcon = { Icon(LimusicIcons.Search, null) },
+                                placeholder = { Text("Tìm trên YouTube Music") },
+                                trailingIcon = {
+                                    IconButton({ submit() }, enabled = query.isNotBlank()) {
+                                        Icon(LimusicIcons.Search, "Tìm kiếm")
+                                    }
+                                },
+                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                    imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+                                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { submit() }),
                                 shape = CircleShape, singleLine = true)
                         } else if (!showQueue) {
                             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 filters.forEachIndexed { i, name ->
-                                    val active = filter == i && album == null
+                                    val active = if (tab == 0) topic == name else filter == i && album == null
                                     Text(name, Modifier.clip(CircleShape).background(if (active) Ink else CardBg)
-                                        .clickable { filter = i; album = null }.padding(horizontal = 17.dp, vertical = 10.dp),
+                                        .clickable { if (tab == 0) topic = name else { filter = i; album = null } }.padding(horizontal = 17.dp, vertical = 10.dp),
                                         color = if (active) Night else Ink, fontSize = 14.sp)
                                 }
                             }
                         }
                         if (error.isNotEmpty()) Text(error, Modifier.padding(16.dp), color = Rose)
-                        key(tab, filter, query, album, showQueue) {
+                        key(tab, filter, term, album, showQueue) {
                             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 14.dp)) {
-                                if (!showQueue && tab == 0 && album == null && filter == 0 && albums.isNotEmpty()) {
+                                if (!showQueue && tab == 2 && album == null && filter == 0 && albums.isNotEmpty()) {
                                     item {
                                         Heading("Album")
                                         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp),
@@ -190,20 +245,41 @@ class LibraryController(private val host: AudioHost) {
                                         }
                                     }
                                 }
-                                if (results.isEmpty()) {
+                                if (remote && results.isEmpty()) {
+                                    item {
+                                        Column(Modifier.fillMaxWidth().padding(24.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Spacer(Modifier.height(22.dp))
+                                            if (fetching) CircularProgressIndicator()
+                                            else {
+                                                Icon(LimusicIcons.Search, null, Modifier.size(48.dp), tint = Rose)
+                                                Spacer(Modifier.height(18.dp))
+                                                Text(when {
+                                                    term.isBlank() -> "Nhập tên bài hát hoặc nghệ sĩ"
+                                                    unavailable -> "Chưa kết nối được YouTube Music"
+                                                    else -> "Không tìm thấy bài hát"
+                                                }, fontWeight = FontWeight.Bold)
+                                                if (term.isNotBlank()) {
+                                                    Button({ host.webSearch(term) }) { Text("Tìm trên YouTube Music") }
+                                                    TextButton({ searchMusic(term) }) { Text("Thử lại") }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else if (results.isEmpty()) {
                                     item {
                                         Column(Modifier.fillMaxWidth().padding(24.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally) {
                                             Cover(null, Modifier.widthIn(max = 234.dp).fillMaxWidth().aspectRatio(1f))
                                             Spacer(Modifier.height(22.dp))
                                             Text(when {
-                                                library.isEmpty() -> "Thêm nhạc vào LiMusic"
+                                                library.isEmpty() && filter == 0 -> "Thêm nhạc vào LiMusic"
                                                 tab == 1 -> "Không tìm thấy bài hát"
                                                 filter == 1 -> "Chạm vào trái tim để lưu bài hát"
                                                 else -> "Chưa có bài hát gần đây"
                                             }, fontWeight = FontWeight.Bold, fontSize = 19.sp)
                                             Spacer(Modifier.height(12.dp))
-                                            if (library.isEmpty()) {
+                                            if (library.isEmpty() && filter == 0) {
                                                 Button({ host.pick() }) {
                                                     Icon(LimusicIcons.Add, null)
                                                     Text("Chọn nhạc từ Tệp")
@@ -218,7 +294,8 @@ class LibraryController(private val host: AudioHost) {
                                             Box(Modifier.weight(1f)) {
                                                 Heading(when {
                                                     showQueue -> "${index + 1} / ${results.size}"
-                                                    tab == 1 -> "Bài hát"
+                                                    tab == 0 -> topic
+                                                    tab == 1 -> "Kết quả · $submitted"
                                                     else -> album ?: if (filter == 0) "Trên iPhone" else filters[filter]
                                                 })
                                             }
@@ -229,13 +306,14 @@ class LibraryController(private val host: AudioHost) {
                                     }
                                     itemsIndexed(results, key = { _, item -> item.id }) { i, item ->
                                         Row(Modifier.fillMaxWidth().clickable {
+                                            focus.clearFocus()
                                             queue = results
                                             select(i)
                                         }.padding(start = 16.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                                             verticalAlignment = Alignment.CenterVertically) {
                                             Cover(item, Modifier.size(52.dp))
                                             Caption(item.title, item.performer.name.ifBlank { item.record.name },
-                                                Modifier.weight(1f).padding(horizontal = 12.dp), item == current)
+                                                Modifier.weight(1f).padding(horizontal = 12.dp), item.id == current?.id)
                                             Heart(item)
                                         }
                                     }
@@ -304,7 +382,7 @@ class LibraryController(private val host: AudioHost) {
 
     @Composable
     private fun Cover(item: Entry?, modifier: Modifier) {
-        val image = remember(item) {
+        val image = remember(item?.id, item?.let { covers[it.id] }) {
             item?.let { host.artwork(it.id) }?.let { encoded ->
                 runCatching { org.jetbrains.skia.Image.makeFromEncoded(Base64.decode(encoded)).toComposeImageBitmap() }.getOrNull()
             }
