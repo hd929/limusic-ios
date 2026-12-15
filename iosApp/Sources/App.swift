@@ -90,7 +90,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
         let title = await read(.commonKeyTitle) ?? url.deletingPathExtension().lastPathComponent
         let artist = await read(.commonKeyArtist) ?? ""
         let album = await read(.commonKeyAlbumName) ?? ""
-        if let tag = AVMetadataItem.metadataItems(from: tags, withKey: .commonKeyArtwork, keySpace: .common).first,
+        if let tag = AVMetadataItem.metadataItems(from: tags, withKey: AVMetadataKey.commonKeyArtwork, keySpace: .common).first,
            let data = try? await tag.load(.dataValue) {
             let thumbnail = await Task.detached(priority: .utility) { () -> Data? in
                 let options: [CFString: Any] = [
