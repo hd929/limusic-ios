@@ -20,7 +20,10 @@ import FoundationNetworking
             let songs = try await MusicCatalog.search("V-Pop")
             print("Live search count \(songs.count)")
             guard let song = songs.first else { return }
-            guard let url = try await MusicCatalog.stream(song.id) else {
+            let responseData = try await MusicCatalog.post("player", ["videoId": song.id], apple: true)
+            let status = responseData["playabilityStatus"] as? MusicCatalog.Object
+            print("Playback status: \(status?["status"] as? String ?? "unknown")")
+            guard let url = MusicCatalog.playable(responseData) else {
                 print("Direct URL unavailable, web player required")
                 return
             }
