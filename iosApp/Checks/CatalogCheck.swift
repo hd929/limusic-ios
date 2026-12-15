@@ -5,7 +5,7 @@ import FoundationNetworking
 
 @main struct CatalogCheck {
     static func main() async throws {
-        let fixture = #"{"contents":[{"musicResponsiveListItemRenderer":{"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Bài hát"}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Nghệ sĩ"}]}}}],"playlistItemData":{"videoId":"abc12345678"}}}]}"#
+        let fixture = #"{"contents":{"musicShelfRenderer":{"contents":[{"musicResponsiveListItemRenderer":{"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Bài hát"}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Nghệ sĩ"}]}}}],"playlistItemData":{"videoId":"abc12345678"}}}]}}}"#
         let root = try JSONSerialization.jsonObject(with: Data(fixture.utf8)) as! MusicCatalog.Object
         let rows = try MusicCatalog.songs(root)
         precondition(rows.count == 1 && rows[0].artist == "Nghệ sĩ" && rows[0].title == "Bài hát")
