@@ -20,8 +20,8 @@ enum MusicCatalog {
         id.utf8.count == 11 && id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil
     }
 
-    static func post(_ method: String, _ fields: Object, iphone: Bool = false) async throws -> Object {
-        let server = iphone ? "https://www.youtube.com" : origin
+    static func post(_ method: String, _ fields: Object, vision: Bool = false) async throws -> Object {
+        let server = origin
         var request = URLRequest(url: URL(string: server + "/youtubei/v1/" + method + "?prettyPrint=false")!)
         request.httpMethod = "POST"
         request.timeoutInterval = method == "player" ? 4 : 12
@@ -33,14 +33,15 @@ enum MusicCatalog {
         request.setValue(version, forHTTPHeaderField: "X-YouTube-Client-Version")
         var body = fields
         body["context"] = ["client": ["clientName": "WEB_REMIX", "clientVersion": version, "hl": "vi", "gl": "VN"]]
-        if iphone {
-            // The IOS client profile in the upstream YouTubeClient.kt. Only use
-            // public media URLs returned with an OK playback status.
-            let release = "19.45.4"
-            request.setValue("5", forHTTPHeaderField: "X-YouTube-Client-Name")
-            request.setValue(release, forHTTPHeaderField: "X-YouTube-Client-Version")
-            body["context"] = ["client": ["clientName": "IOS", "clientVersion": release,
-                "osName": "iPhone", "hl": "vi", "gl": "VN"]]
+        if vision {
+            // Anonymous VISIONOS transport from the original Android resolver.
+            request.setValue("101", forHTTPHeaderField: "X-YouTube-Client-Name")
+            request.setValue("0.1", forHTTPHeaderField: "X-YouTube-Client-Version")
+            request.setValue("1", forHTTPHeaderField: "X-Goog-Api-Format-Version")
+            request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
+            body["context"] = ["client": ["clientName": "VISIONOS", "clientVersion": "0.1",
+                "osName": "visionOS", "osVersion": "1.3.21O771",
+                "deviceMake": "Apple", "deviceModel": "RealityDevice14,1", "hl": "vi", "gl": "VN"]]
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -118,13 +119,63 @@ enum MusicCatalog {
 
     static func streams(_ id: String) async throws -> [URL] {
         guard valid(id) else { return [] }
-        let root = try await post("player", ["videoId": id])
-        let urls = candidates(root)
-        guard urls.isEmpty, !Task.isCancelled,
-              let status = root["playabilityStatus"] as? Object,
-              status["status"] as? String == "OK" else { return urls }
-        let mobile = try await post("player", ["videoId": id], iphone: true)
-        return candidates(mobile)
+        let root = try await post("player", ["videoId": id], vision: true)
+        guard (root["playabilityStatus"] as? Object)?["status"] as? String == "OK",
+              let data = root["streamingData"] as? Object else { return [] }
+        for url in candidates(root).prefix(2) {
+            try Task.checkCancellation()
+            let formats = data["adaptiveFormats"] as? [Object] ?? []
+            let length = formats.first { $0["url"] as? String == url.absoluteString }?["contentLength"] as? String
+            if await servesToEnd(url, length: length.flatMap { Int64($0) }) { return [url] }
+        }
+        try Task.checkCancellation()
+        guard let master = mediaURL(data["hlsManifestUrl"] as? String, relativeTo: nil),
+              let lines = await playlist(master),
+              let rendition = audioRenditions(lines, relativeTo: master).first,
+              let media = await playlist(rendition),
+              media.contains(where: { $0.hasPrefix("#EXTINF:") }),
+              let segment = media.last(where: { !$0.hasPrefix("#") }),
+              let tail = mediaURL(segment, relativeTo: rendition),
+              await servesToEnd(tail, length: nil) else { return [] }
+        return [rendition]
+    }
+
+    private static func mediaURL(_ text: String?, relativeTo base: URL?) -> URL? {
+        guard let text, let url = URL(string: text, relativeTo: base)?.absoluteURL,
+              url.scheme == "https", url.host?.hasSuffix(".googlevideo.com") == true,
+              url.user == nil, url.password == nil else { return nil }
+        return url
+    }
+
+    static func audioRenditions(_ lines: [String], relativeTo master: URL) -> [URL] {
+        // Only EXT-X-MEDIA audio renditions. STREAM-INF may multiplex video.
+        lines.compactMap { line in
+            guard line.hasPrefix("#EXT-X-MEDIA:"),
+                  line.dropFirst("#EXT-X-MEDIA:".count).split(separator: ",").contains("TYPE=AUDIO"),
+                  let start = line.range(of: "URI=\""),
+                  let end = line[start.upperBound...].firstIndex(of: "\"") else { return nil }
+            return mediaURL(String(line[start.upperBound..<end]), relativeTo: master)
+        }
+    }
+
+    private static func playlist(_ url: URL) async -> [String]? {
+        guard let (bytes, response) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 3)),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let text = String(data: bytes, encoding: .utf8), text.hasPrefix("#EXTM3U") else { return nil }
+        return text.split(whereSeparator: \.isNewline).map(String.init)
+    }
+
+    private static func servesToEnd(_ url: URL, length: Int64?) async -> Bool {
+        var request = URLRequest(url: url, timeoutInterval: 3)
+        if let length, length > 0 {
+            request.setValue("bytes=\(max(0, length - 256))-\(length - 1)", forHTTPHeaderField: "Range")
+            request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        } else {
+            request.httpMethod = "HEAD"
+        }
+        guard let (_, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse else { return false }
+        return request.httpMethod == "HEAD" ? (200..<300).contains(http.statusCode) : http.statusCode == 206
     }
 
     static func playable(_ root: Object) -> URL? { candidates(root).first }

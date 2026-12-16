@@ -35,6 +35,15 @@ import FoundationNetworking
                 "hlsManifestUrl":"https://test.googlevideo.com/playlist"]]
         precondition(MusicCatalog.candidates(variants).map { $0.lastPathComponent } == ["high","low"])
         precondition(MusicCatalog.candidates(["playabilityStatus":["status":"LOGIN_REQUIRED"],"streamingData":variants["streamingData"]!]).isEmpty)
+        let master = URL(string: "https://test.googlevideo.com/hls/master.m3u8")!
+        let audio = MusicCatalog.audioRenditions([
+            "#EXTM3U",
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",URI=\"audio.m3u8\"",
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"wrong\",URI=\"https://example.com/audio.m3u8\"",
+            "#EXT-X-STREAM-INF:BANDWIDTH=2000000",
+            "video.m3u8"
+        ], relativeTo: master)
+        precondition(audio.map(\.absoluteString) == ["https://test.googlevideo.com/hls/audio.m3u8"])
         print("Catalog fixtures passed")
         do {
             let home = try await MusicCatalog.home()
@@ -45,14 +54,14 @@ import FoundationNetworking
             print("Live search count \(songs.count)")
             var direct: URL?
             var checked = 0
-            for item in songs.prefix(3) {
+            for item in songs.prefix(6) {
                 let sources = try await MusicCatalog.streams(item.id)
                 checked += 1
                 if let first = sources.first { direct = first; break }
             }
             print("Direct tracks checked \(checked)")
             guard let url = direct else {
-                print("No direct AAC from catalog, see native audio probe")
+                print("No verified audio from catalog, see native audio probe")
                 return
             }
             var request = URLRequest(url: url)

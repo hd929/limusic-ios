@@ -74,10 +74,10 @@ jobs:
           test -f "$app/Assets.car"
           lipo "$app/iosApp" -verify_arch arm64
           xcrun vtool -show-build "$app/iosApp"
-          zip -qry LiMusic-0.6.0.ipa Payload
-          unzip -tq LiMusic-0.6.0.ipa
+          zip -qry LiMusic-0.7.0.ipa Payload
+          unzip -tq LiMusic-0.7.0.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: LiMusic-iPhone-Release-unsigned
-          path: LiMusic-0.6.0.ipa
+          path: LiMusic-0.7.0.ipa
           if-no-files-found: error

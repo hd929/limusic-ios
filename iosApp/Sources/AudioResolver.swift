@@ -12,7 +12,7 @@ enum AudioResolver {
             let streams = try await source.streams
             let audio = streams.filter {
                 $0.includesAudioTrack && !$0.includesVideoTrack &&
-                $0.isNativelyPlayable && $0.mimeType.hasPrefix("audio/mp4") &&
+                $0.isNativelyPlayable && $0.audioCodec == .mp4a &&
                 $0.url.scheme == "https" && $0.url.host?.hasSuffix(".googlevideo.com") == true
             }.sorted { ($0.bitrate ?? 0) > ($1.bitrate ?? 0) }
             guard let first = audio.first else { return [] }
