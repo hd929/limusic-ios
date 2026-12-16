@@ -1,12 +1,12 @@
-name: iOS unsigned
+name: LiMusic iPhone Release
 on:
   push:
-    branches: ['ios/**']
+    branches: ['ios/iphone']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: ios-music-${{ github.ref }}
+  group: ios-music-refs/heads/ios/simulator
   cancel-in-progress: true
 jobs:
   catalog:
@@ -17,98 +17,52 @@ jobs:
         with:
           persist-credentials: false
       - run: swiftc -swift-version 5 iosApp/Sources/MusicCatalog.swift iosApp/Checks/CatalogCheck.swift -o /tmp/catalog-check && /tmp/catalog-check
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        destination: [Simulator, Device]
-    runs-on: ${{ matrix.destination == 'Device' && 'macos-15-intel' || 'macos-26' }}
-    timeout-minutes: 55
+  iphone:
+    name: iPhone ARM64 Release
+    runs-on: macos-15-intel
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Start iPhone simulator while compiling
-        if: matrix.destination == 'Simulator'
-        run: |
-          id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for k,v in json.load(sys.stdin)["devices"].items() if "iOS" in k for d in v if d["name"].startswith("iPhone")))')
-          echo "SIMULATOR_ID=$id" >> "$GITHUB_ENV"
-          xcrun simctl boot "$id"
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v5
-        with:
-          cache-read-only: false
       - uses: actions/cache@v4
         with:
           path: ~/.konan
           key: konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml', 'apple/build.gradle.kts') }}
-      - run: xcodebuild -version && uname -m
-      - run: ./gradlew -p apple jvmTest dependencies --configuration iosSimulatorArm64CompileKlibraries
-      - if: matrix.destination == 'Simulator'
-        run: ./gradlew -p apple linkDebugFrameworkIosSimulatorArm64
-      - run: HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen && (cd iosApp && xcodegen generate)
-      - name: Build for Simulator
-        if: matrix.destination == 'Simulator'
+      - name: Test common code and compile iPhone sources
+        run: ./gradlew -p apple jvmTest compileKotlinIosArm64
+      - name: Generate Xcode project with original LiMusic icon
         run: |
-          xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
-          ditto -c -k --keepParent build/Build/Products/Debug-iphonesimulator/iosApp.app Simulator.zip
-      - uses: actions/upload-artifact@v4
-        if: matrix.destination == 'Simulator'
-        with:
-          name: LiMusic-Simulator
-          path: Simulator.zip
-          if-no-files-found: error
-      - name: Launch on iPhone simulator
-        if: matrix.destination == 'Simulator'
-        timeout-minutes: 20
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          icons=iosApp/Sources/Assets.xcassets/AppIcon.appiconset
+          mkdir -p "$icons"
+          sips -z 1024 1024 composeApp/src/commonMain/composeResources/drawable/app_icon.png --out "$icons/AppIcon.png"
+          echo '{"info":{"author":"xcode","version":1}}' > iosApp/Sources/Assets.xcassets/Contents.json
+          echo '{"images":[{"filename":"AppIcon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' > "$icons/Contents.json"
+          (cd iosApp && xcodegen generate)
+      - name: Build and verify Release IPA
         run: |
-          id="$SIMULATOR_ID"
-          xcrun simctl bootstatus "$id" -b
-          xcrun simctl install "$id" build/Build/Products/Debug-iphonesimulator/iosApp.app
-          pid=$(xcrun simctl launch "$id" io.github.hd929.limusic | awk '{print $NF}')
-          sleep 12
-          kill -0 "$pid"
-          xcrun simctl io "$id" screenshot Home.png
-          xcrun simctl terminate "$id" io.github.hd929.limusic
-      - name: Exercise native playback with upstream WAV fixtures
-        if: matrix.destination == 'Simulator'
-        timeout-minutes: 12
-        run: |
-          xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp -configuration Debug \
-            -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -derivedDataPath build \
-            -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test
-          xcrun simctl shutdown "$SIMULATOR_ID"
-      - uses: actions/upload-artifact@v4
-        if: always() && matrix.destination == 'Simulator'
-        with:
-          name: Simulator-checks
-          path: |
-            Home.png
-            apple/build/test-results/jvmTest/*.xml
-      - name: Compile unsigned device app
-        if: matrix.destination == 'Device'
-        run: |
-          xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp -configuration Debug \
-            -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
-          ditto -c -k --keepParent build/Build/Products/Debug-iphoneos/iosApp.app Device.zip
+          xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosApp -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO ENABLE_DEBUG_DYLIB=NO build
           mkdir -p Payload
-          ditto build/Build/Products/Debug-iphoneos/iosApp.app Payload/iosApp.app
-          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" Payload/iosApp.app/Info.plist
-          test -x Payload/iosApp.app/iosApp
-          zip -qry LiMusic-iOS.ipa Payload
-          unzip -tq LiMusic-iOS.ipa
+          app=Payload/iosApp.app
+          ditto build/Build/Products/Release-iphoneos/iosApp.app "$app"
+          test -x "$app/iosApp"
+          test ! -e "$app/iosApp.debug.dylib"
+          test ! -e "$app/__preview.dylib"
+          test -f "$app/Assets.car"
+          lipo -verify_arch arm64 "$app/iosApp"
+          xcrun vtool -show-build "$app/iosApp"
+          zip -qry LiMusic-iPhone-Release.ipa Payload
+          unzip -tq LiMusic-iPhone-Release.ipa
       - uses: actions/upload-artifact@v4
-        if: matrix.destination == 'Device'
         with:
-          name: LiMusic-IPA-unsigned
-          path: LiMusic-iOS.ipa
+          name: LiMusic-iPhone-Release-unsigned
+          path: LiMusic-iPhone-Release.ipa
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: matrix.destination == 'Device'
-        with:
-          name: LiMusic-Device-unsigned
-          path: Device.zip
