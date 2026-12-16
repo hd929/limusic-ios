@@ -2,18 +2,24 @@ name: iosApp
 options:
   deploymentTarget:
     iOS: "16.0"
+packages:
+  YouTubeKit:
+    url: https://github.com/alexeichhorn/YouTubeKit.git
+    revision: 7618e15c0fe10c8b0aff86b7241cd90cbe447f35
 targets:
   iosApp:
     type: application
     platform: iOS
     sources: [Sources]
+    dependencies:
+      - package: YouTubeKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.hd929.limusic
         ARCHS: arm64
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        CURRENT_PROJECT_VERSION: 14
-        MARKETING_VERSION: 0.5.0
+        CURRENT_PROJECT_VERSION: 15
+        MARKETING_VERSION: 0.6.0
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         ENABLE_USER_SCRIPT_SANDBOXING: NO

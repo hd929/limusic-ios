@@ -8,7 +8,6 @@ import LiMusicKit
 @main
 final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPickerDelegate {
     var window: UIWindow?
-    private lazy var playbackHost = PlaybackHost()
     private var retryTrack: (String, String, String)?
     private lazy var library = LibraryController(host: self)
     let player = AVPlayer()
@@ -24,8 +23,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         let window = UIWindow(frame: UIScreen.main.bounds)
         self.window = window
-        playbackHost.mount(library.screen())
-        window.rootViewController = playbackHost
+        window.rootViewController = library.screen()
         window.makeKeyAndVisible()
         configureControls()
         clock = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2),
@@ -157,42 +155,19 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
         }
     }
 
-    private func fallback(_ id: String) {
-        guard selectedVideo == id, playbackHost.inline == nil else { return }
+    private func unavailable(_ id: String) {
+        guard selectedVideo == id else { return }
+        streamJob?.cancel()
         startupDeadline?.cancel()
-        waitingForStream = false
-        alternatives.removeAll()
         observation = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
+        waitingForStream = false
         requestedPlayback = false
-        resumeAfterInterruption = false
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        library.update(active: false, elapsed: 0, length: 0)
         library.loading(active: false)
-        library.inlineMode(enabled: true)
-        library.report(message: "")
-        let embedded = InlinePlayer(video: id)
-        embedded.progress = { [weak self] playing, time, length in
-            self?.library.update(active: playing, elapsed: time, length: length)
-        }
-        embedded.message = { [weak self] in self?.library.report(message: $0) }
-        embedded.finished = { [weak self, weak embedded] in
-            DispatchQueue.main.async {
-                guard let self, let embedded, self.selectedVideo == id, self.playbackHost.inline === embedded else { return }
-                _ = self.library.trackEnded()
-            }
-        }
-        embedded.failed = { [weak self, weak embedded] reason in
-            DispatchQueue.main.async {
-                guard let self, let embedded, self.playbackHost.inline === embedded else { return }
-                self.playbackHost.clear()
-                self.library.inlineMode(enabled: false)
-                self.library.update(active: false, elapsed: 0, length: 0)
-                self.library.report(message: reason + " Nhấn phát để thử lại.")
-            }
-        }
-        playbackHost.show(embedded)
+        library.update(active: false, elapsed: 0, length: 0)
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        library.report(message: "Không lấy được âm thanh. Nhấn phát để thử lại hoặc chọn bài khác.")
     }
 
     func stopPlayback() {
@@ -204,9 +179,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
         resumeAfterInterruption = false
         player.replaceCurrentItem(with: nil)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        playbackHost.clear()
         library.loading(active: false)
-        library.inlineMode(enabled: false)
         alternatives.removeAll()
         retryTrack = nil
         waitingForStream = false
@@ -227,8 +200,13 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
         retryTrack = (id, title, artist)
         waitingForStream = true
         library.loading(active: true)
+        startupDeadline = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 16_000_000_000)
+            guard !Task.isCancelled, let self, self.waitingForStream else { return }
+            self.unavailable(video)
+        }
         streamJob = Task { @MainActor in
-            let urls = (try? await MusicCatalog.streams(video)) ?? []
+            let urls = await AudioResolver.sources(video)
             guard !Task.isCancelled, selectedVideo == video else { return }
             waitingForStream = false
             alternatives = Array(urls.prefix(3))
@@ -240,7 +218,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
         guard selectedVideo == video, let track = retryTrack else { return }
         startupDeadline?.cancel()
         observation = nil
-        guard !alternatives.isEmpty else { fallback(video); return }
+        guard !alternatives.isEmpty else { unavailable(video); return }
         let source = alternatives.removeFirst()
         library.loading(active: true)
         loadTrack(source, track.1, track.2)
@@ -255,6 +233,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
 
     private func loadTrack(_ url: URL, _ title: String, _ artist: String) {
         let item = AVPlayerItem(url: url)
+        item.preferredForwardBufferDuration = 10
         metadata = [MPMediaItemPropertyTitle: title, MPMediaItemPropertyArtist: artist]
         if let id = selectedVideo, let art = artworkCache.object(forKey: ("yt:" + id) as NSString),
            let image = UIImage(data: art as Data) {
@@ -291,16 +270,13 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
             waitingForStream = false
             library.loading(active: false)
         }
-        playbackHost.inline?.pause()
         requestedPlayback = false
         player.pause()
         refresh()
     }
 
     func toggle() {
-        if let inline = playbackHost.inline {
-            inline.toggle()
-        } else if waitingForStream {
+        if waitingForStream {
             return
         } else if player.currentItem == nil, let track = retryTrack {
             start(id: track.0, title: track.1, artist: track.2)
@@ -310,7 +286,6 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
     }
 
     func seek(seconds: Double) {
-        if let inline = playbackHost.inline { inline.seek(seconds); return }
         guard seconds.isFinite, let total = player.currentItem?.duration.seconds, total.isFinite else { return }
         player.seek(to: CMTime(seconds: min(total, max(0, seconds)), preferredTimescale: 600)) { [weak self] finished in
             if finished { DispatchQueue.main.async { self?.refresh() } }
@@ -323,6 +298,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
         let duration = item.duration.seconds
         let elapsed = time.isFinite ? time : 0
         let advancing = player.timeControlStatus == .playing && elapsed > 0
+        if advancing { startupDeadline?.cancel() }
         library.loading(active: requestedPlayback && player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
         library.update(active: advancing, elapsed: elapsed, length: duration.isFinite ? duration : 0)
         // Now Playing extrapolates elapsed time from the published rate.

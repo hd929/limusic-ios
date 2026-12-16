@@ -100,8 +100,6 @@ class LibraryController(private val host: AudioHost) {
 
     fun report(message: String) { error = message }
 
-    private var embedded by mutableStateOf(false)
-    fun inlineMode(enabled: Boolean) { embedded = enabled }
 
     private var connecting by mutableStateOf(false)
     private var recorded = false
@@ -114,7 +112,6 @@ class LibraryController(private val host: AudioHost) {
         index = -1
         playing = false
         connecting = false
-        embedded = false
         error = ""
     }
 
@@ -471,12 +468,15 @@ class LibraryController(private val host: AudioHost) {
                             Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween) {
                                 PillIconButton(LimusicIcons.KeyboardArrowDown) { expanded = false }
-                                Text(when { connecting -> "Đang tải…"; embedded -> "YouTube"; playing -> "Đang phát"; else -> "Tạm dừng" }, fontWeight = FontWeight.Bold)
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(when { connecting -> "Đang tải…"; playing -> "Đang phát"; else -> "Tạm dừng" }, fontWeight = FontWeight.Bold)
+                                    Text("${index + 1} / ${queue.size}", fontSize = 12.sp, color = Muted)
+                                }
                                 IconButton({ expanded = false; showQueue = true }) {
                                     Icon(LimusicIcons.QueueMusic, "Hàng đợi")
                                 }
                             }
-                            if (!embedded) Cover(current, Modifier.widthIn(max = 370.dp).fillMaxWidth().aspectRatio(1f)
+                            Cover(current, Modifier.widthIn(max = 370.dp).fillMaxWidth().aspectRatio(1f)
                                 .doubleTapToLike(liked = current.id in liked, onLike = {
                                     if (current.id !in liked) favorite(current)
                                 }))

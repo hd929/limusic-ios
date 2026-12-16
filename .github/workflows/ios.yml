@@ -16,8 +16,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: swiftc -swift-version 5 iosApp/Sources/MusicCatalog.swift iosApp/Sources/PlayerDocument.swift iosApp/Checks/CatalogCheck.swift -o /tmp/catalog-check && /tmp/catalog-check
-      - run: node iosApp/Checks/InlineCheck.cjs
+      - run: swiftc -swift-version 5 iosApp/Sources/MusicCatalog.swift iosApp/Checks/CatalogCheck.swift -o /tmp/catalog-check && /tmp/catalog-check
   iphone:
     name: iPhone ARM64 Release
     runs-on: macos-15-intel
@@ -37,6 +36,21 @@ jobs:
           key: konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml', 'apple/build.gradle.kts') }}
       - name: Test common code and compile iPhone sources
         run: ./gradlew -p apple jvmTest compileKotlinIosArm64
+      - name: Exercise actual audio output with AVPlayer on macOS
+        timeout-minutes: 5
+        continue-on-error: true
+        run: |
+          mkdir -p /tmp/AudioCheck/Sources/Probe
+          cp iosApp/Sources/{MusicCatalog,AudioResolver}.swift iosApp/Checks/AudioProbe.swift /tmp/AudioCheck/Sources/Probe/
+          cd /tmp/AudioCheck
+          cat > Package.swift <<'EOF'
+          // swift-tools-version:5.9
+          import PackageDescription
+          let package = Package(name:"Probe", platforms:[.macOS(.v13)], dependencies:[
+              .package(url:"https://github.com/alexeichhorn/YouTubeKit.git",revision:"7618e15c0fe10c8b0aff86b7241cd90cbe447f35")
+          ], targets:[.executableTarget(name:"Probe", dependencies:["YouTubeKit"])])
+          EOF
+          swift run Probe
       - name: Generate Xcode project with original LiMusic icon
         run: |
           HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
@@ -60,10 +74,10 @@ jobs:
           test -f "$app/Assets.car"
           lipo "$app/iosApp" -verify_arch arm64
           xcrun vtool -show-build "$app/iosApp"
-          zip -qry LiMusic-iPhone-Release.ipa Payload
-          unzip -tq LiMusic-iPhone-Release.ipa
+          zip -qry LiMusic-0.6.0.ipa Payload
+          unzip -tq LiMusic-0.6.0.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: LiMusic-iPhone-Release-unsigned
-          path: LiMusic-iPhone-Release.ipa
+          path: LiMusic-0.6.0.ipa
           if-no-files-found: error

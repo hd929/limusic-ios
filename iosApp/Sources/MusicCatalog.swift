@@ -144,13 +144,6 @@ enum MusicCatalog {
         for format in formats where (format["mimeType"] as? String)?.hasPrefix("audio/mp4") == true {
             if let url = trusted(format["url"]), !urls.contains(url) { urls.append(url) }
         }
-        if let playlist = trusted(data["hlsManifestUrl"]), !urls.contains(playlist) { urls.insert(playlist, at: min(1, urls.count)) }
-        // Progressive MP4 carries both tracks. Never use a video-only adaptive format.
-        for format in data["formats"] as? [Object] ?? [] {
-            guard let mime = format["mimeType"] as? String, mime.hasPrefix("video/mp4"),
-                  mime.contains("mp4a"), let url = trusted(format["url"]) else { continue }
-            if !urls.contains(url) { urls.append(url) }
-        }
         return urls
     }
 }
