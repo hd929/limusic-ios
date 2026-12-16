@@ -41,6 +41,11 @@ enum MusicCatalog {
         return root
     }
 
+    static func home() async throws -> [OnlineSong] {
+        let response = try await post("browse", ["browseId": "FEmusic_home"])
+        return try songs(response)
+    }
+
     static func search(_ query: String) async throws -> [OnlineSong] {
         let root = try await post("search", ["query": query, "params": "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"])
         return try songs(root)
@@ -54,6 +59,26 @@ enum MusicCatalog {
             guard songs.count < 30 else { return }
             if let list = value as? [Any] { list.forEach(visit); return }
             guard let obj = value as? Object else { return }
+            // The Home feed also contains album/playlist cards. Only enqueue playable tracks.
+            if let tile = obj["musicTwoRowItemRenderer"] as? Object {
+                let endpoint = tile["navigationEndpoint"] as? Object
+                let watch = endpoint?["watchEndpoint"] as? Object
+                let heading = tile["title"] as? Object
+                let label = heading?["runs"] as? [Object]
+                guard let id = watch?["videoId"] as? String, valid(id),
+                      let title = label?.first?["text"] as? String, !title.isEmpty,
+                      seen.insert(id).inserted else { return }
+                let subtitle = tile["subtitle"] as? Object
+                let runs = subtitle?["runs"] as? [Object] ?? []
+                let artist = runs.first { $0["navigationEndpoint"] != nil }?["text"] as? String ?? ""
+                let thumb = tile["thumbnailRenderer"] as? Object
+                let renderer = thumb?["musicThumbnailRenderer"] as? Object
+                let group = renderer?["thumbnail"] as? Object
+                let images = group?["thumbnails"] as? [Object]
+                let image = (images?.last?["url"] as? String).flatMap { URL(string: $0) }
+                songs.append(OnlineSong(id: id, title: title, artist: artist, image: image))
+                return
+            }
             guard let row = obj["musicResponsiveListItemRenderer"] as? Object else {
                 obj.values.forEach(visit)
                 return

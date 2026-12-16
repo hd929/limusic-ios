@@ -15,7 +15,17 @@ import FoundationNetworking
             ["mimeType":"audio/mp4","url":"https://example.com/bad","bitrate":256000]]]]
         precondition(MusicCatalog.playable(stream)?.lastPathComponent == "audio")
         precondition(MusicCatalog.playable(["playabilityStatus":["status":"ERROR"]]) == nil)
+        let tile: MusicCatalog.Object = ["musicTwoRowItemRenderer": [
+            "title": ["runs": [["text": "Bài hát"]]],
+            "navigationEndpoint": ["watchEndpoint": ["videoId": "abc12345678"]]
+        ]]
+        let cards = try MusicCatalog.songs(["contents": ["items": [tile, tile]]])
+        precondition(cards.count == 1 && cards[0].title == "Bài hát")
         print("Catalog fixtures passed")
+        do {
+            let home = try await MusicCatalog.home()
+            print("Live home count \(home.count)")
+        } catch { print("Home fallback: \((error as NSError).code)") }
         do {
             let songs = try await MusicCatalog.search("V-Pop")
             print("Live search count \(songs.count)")

@@ -117,12 +117,20 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
     private var waitingForStream = false
     private var webOnly = false
 
-    func search(query: String) {
+    func search(query: String, home: Bool) {
         searchJob?.cancel()
         guard !query.isEmpty else { return }
         searchJob = Task { @MainActor in
             do {
-                let songs = try await MusicCatalog.search(query)
+                let songs: [OnlineSong]
+                if home {
+                    let picks = (try? await MusicCatalog.home()) ?? []
+                    try Task.checkCancellation()
+                    if picks.isEmpty { songs = try await MusicCatalog.search("V-Pop") }
+                    else { songs = picks }
+                } else {
+                    songs = try await MusicCatalog.search(query)
+                }
                 guard !Task.isCancelled else { return }
                 for song in songs {
                     library.result(video: song.id, title: song.title, artist: song.artist)
@@ -278,7 +286,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
     @objc private func end(_ note: Notification) {
         guard let item = note.object as? AVPlayerItem, item === player.currentItem else { return }
         startupDeadline?.cancel()
-        if !library.move(delta: 1) { pause(); seek(seconds: 0) }
+        if !library.trackEnded() { pause(); seek(seconds: 0) }
     }
 
     @objc private func route(_ note: Notification) {

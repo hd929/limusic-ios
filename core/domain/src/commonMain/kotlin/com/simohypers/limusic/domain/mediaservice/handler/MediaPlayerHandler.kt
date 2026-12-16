@@ -165,14 +165,6 @@ interface MediaPlayerHandler {
 }
 
 // State classes and enums - these would need to be defined in domain layer
-sealed class RepeatState {
-    data object None : RepeatState()
-
-    data object All : RepeatState()
-
-    data object One : RepeatState()
-}
-
 /** The shuffle button's three states, in the order it cycles through them. */
 enum class ShuffleMode {
     Off,
@@ -239,19 +231,6 @@ sealed class SimpleMediaState {
         val position: Long,
     ) : SimpleMediaState()
 }
-
-data class ControlState(
-    val isPlaying: Boolean,
-    val isShuffle: Boolean,
-    val repeatState: RepeatState,
-    val isLiked: Boolean,
-    val isNextAvailable: Boolean,
-    val isPreviousAvailable: Boolean,
-    val isCrossfading: Boolean,
-    val volume: Float, // 0f..1f
-    /** Dynamic shuffle: only ever true with [isShuffle]. */
-    val isDynamicShuffle: Boolean = false,
-)
 
 data class NowPlayingTrackState(
     val mediaItem: GenericMediaItem,

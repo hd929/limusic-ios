@@ -1,6 +1,15 @@
 package iosport
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItems
+import com.simohypers.limusic.ui.component.*
+import com.simohypers.limusic.ui.theme.LimusicDark
+import com.simohypers.limusic.ui.theme.LimusicDarkColorScheme
+import com.simohypers.limusic.domain.mediaservice.handler.ControlState
+import com.simohypers.limusic.domain.mediaservice.handler.RepeatState
+import com.simohypers.limusic.viewModel.UIEvent
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import kotlin.io.encoding.Base64
@@ -28,7 +37,7 @@ import platform.UIKit.UIViewController
 import com.simohypers.limusic.ui.icon.*
 
 interface AudioHost {
-    fun search(query: String)
+    fun search(query: String, home: Boolean)
     fun webSearch(query: String)
     fun localHour(): Int
     fun artwork(id: String): String?
@@ -66,11 +75,11 @@ class LibraryController(private val host: AudioHost) {
         unavailable = failed
     }
 
-    private fun searchMusic(text: String) {
+    private fun searchMusic(text: String, home: Boolean = false) {
         online.clear()
         fetching = text.isNotBlank()
         unavailable = false
-        host.search(text.trim())
+        host.search(text.trim(), home)
     }
 
     private fun persist(item: Entry) {
@@ -97,8 +106,30 @@ class LibraryController(private val host: AudioHost) {
         duration = length
     }
 
-    fun move(delta: Int): Boolean {
-        val next = adjacent(index, queue.size, delta) ?: return false
+    private var originalOrder by mutableStateOf(emptyList<Entry>())
+    private var shuffled by mutableStateOf(false)
+    private var repeatMode by mutableStateOf<RepeatState>(RepeatState.None)
+
+    private fun startQueue(items: List<Entry>, start: Int, shuffle: Boolean = false) {
+        if (start !in items.indices) return
+        originalOrder = items.toList()
+        shuffled = shuffle
+        queue = if (shuffle) originalOrder.shuffled() else originalOrder
+        select(start)
+    }
+
+    private fun toggleShuffle() {
+        val current = queue.getOrNull(index) ?: return
+        shuffled = !shuffled
+        queue = if (shuffled) listOf(current) + (originalOrder - current).shuffled() else originalOrder
+        index = queue.indexOf(current)
+    }
+
+    fun move(delta: Int): Boolean = advance(delta, false)
+    fun trackEnded(): Boolean = advance(1, true)
+
+    private fun advance(step: Int, ended: Boolean): Boolean {
+        val next = nextIndex(index, queue.size, step, repeatMode, ended) ?: return false
         select(next)
         return true
     }
@@ -123,7 +154,8 @@ class LibraryController(private val host: AudioHost) {
     @Composable
     private fun Heart(item: Entry) {
         val saved = item.id in liked
-        IconButton({ favorite(item) }) {
+        val burst = rememberHeartBurstState()
+        IconButton({ if (!saved) burst.fire(); favorite(item) }, Modifier.heartBurst(burst)) {
             Icon(if (saved) LimusicIcons.Favorite else LimusicIcons.FavoriteBorder,
                 if (saved) "Bỏ yêu thích" else "Yêu thích",
                 tint = if (saved) Rose else Ink)
@@ -132,21 +164,40 @@ class LibraryController(private val host: AudioHost) {
 
     @Composable
     private fun Transport(large: Boolean) {
-        if (large) IconButton({ move(-1) }, enabled = index > 0) {
-            Icon(LimusicIcons.SkipPrevious, "Bài trước", Modifier.size(36.dp))
+        if (!large) {
+            PlayPauseButton(playing, onClick = { host.toggle() })
+            IconButton({ move(1) }, enabled = nextIndex(index, queue.size, 1, repeatMode) != null) {
+                Icon(LimusicIcons.SkipNext, "Bài tiếp")
+            }
+            return
         }
-        FilledIconButton({ host.toggle() }, Modifier.size(if (large) 68.dp else 42.dp)) {
-            Icon(if (playing) LimusicIcons.Pause else LimusicIcons.PlayArrow,
-                if (playing) "Tạm dừng" else "Phát", Modifier.size(if (large) 38.dp else 24.dp))
-        }
-        IconButton({ move(1) }, enabled = index < queue.lastIndex) {
-            Icon(LimusicIcons.SkipNext, "Bài tiếp", Modifier.size(if (large) 36.dp else 26.dp))
+        PlayerControlLayout(
+            controllerState = ControlState(
+                isPlaying = playing, isShuffle = shuffled, repeatState = repeatMode,
+                isLiked = queue.getOrNull(index)?.id?.let { it in liked } == true,
+                isPreviousAvailable = nextIndex(index, queue.size, -1, repeatMode) != null,
+                isNextAvailable = nextIndex(index, queue.size, 1, repeatMode) != null,
+                isCrossfading = false, volume = 1f
+            ),
+            horizontalPadding = 0.dp, activeColor = Rose
+        ) { event ->
+            when (event) {
+                UIEvent.PlayPause -> host.toggle()
+                UIEvent.Next -> move(1)
+                UIEvent.Previous -> move(-1)
+                UIEvent.Shuffle -> toggleShuffle()
+                UIEvent.Repeat -> repeatMode = when (repeatMode) {
+                    RepeatState.None -> RepeatState.All
+                    RepeatState.All -> RepeatState.One
+                    RepeatState.One -> RepeatState.None
+                }
+                else -> Unit
+            }
         }
     }
 
     fun screen(): UIViewController = ComposeUIViewController {
-        MaterialTheme(colorScheme = darkColorScheme(primary = Rose, onPrimary = Color.White,
-            surface = Night, background = Night, onSurface = Ink, onBackground = Ink)) {
+        MaterialTheme(colorScheme = LimusicDarkColorScheme) {
             var tab by remember { mutableStateOf(0) }
             var query by remember { mutableStateOf("") }
             var filter by remember { mutableStateOf(0) }
@@ -154,13 +205,13 @@ class LibraryController(private val host: AudioHost) {
             var expanded by remember { mutableStateOf(false) }
             var showQueue by remember { mutableStateOf(false) }
             val current = queue.getOrNull(index)
-            var topic by remember { mutableStateOf("V-Pop") }
+            var topic by remember { mutableStateOf("Tất cả") }
             var submitted by remember { mutableStateOf("") }
             val remote = tab != 2 && !showQueue
             val term = if (tab == 0) topic else submitted
             val focus = androidx.compose.ui.platform.LocalFocusManager.current
             LaunchedEffect(tab, topic, submitted) {
-                searchMusic(if (tab == 2) "" else term)
+                searchMusic(if (tab == 2) "" else term, tab == 0 && topic == "Tất cả")
             }
             val greeting = remember {
                 when (host.localHour()) {
@@ -183,7 +234,7 @@ class LibraryController(private val host: AudioHost) {
             }
             val labels = listOf("Trang chủ", "Tìm kiếm", "Thư viện")
             val icons = listOf(LimusicIcons.Home, LimusicIcons.Search, LimusicIcons.LibraryMusic)
-            val filters = if (tab == 0) listOf("V-Pop", "K-Pop", "Lofi", "Acoustic", "EDM", "Rap Việt") else listOf("Tất cả", "Yêu thích", "Gần đây")
+            val filters = if (tab == 0) listOf("Tất cả", "V-Pop", "K-Pop", "Lofi", "Acoustic", "EDM", "Rap Việt") else listOf("Tất cả", "Yêu thích", "Gần đây")
             Surface(Modifier.fillMaxSize()) {
                 Column(Modifier.safeDrawingPadding().imePadding()) {
                     if (!expanded || current == null) {
@@ -221,9 +272,9 @@ class LibraryController(private val host: AudioHost) {
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 filters.forEachIndexed { i, name ->
                                     val active = if (tab == 0) topic == name else filter == i && album == null
-                                    Text(name, Modifier.clip(CircleShape).background(if (active) Ink else CardBg)
-                                        .clickable { if (tab == 0) topic = name else { filter = i; album = null } }.padding(horizontal = 17.dp, vertical = 10.dp),
-                                        color = if (active) Night else Ink, fontSize = 14.sp)
+                                    Chip(isSelected = active, text = name) {
+                                        if (tab == 0) topic = name else { filter = i; album = null }
+                                    }
                                 }
                             }
                         }
@@ -261,7 +312,7 @@ class LibraryController(private val host: AudioHost) {
                                                 }, fontWeight = FontWeight.Bold)
                                                 if (term.isNotBlank()) {
                                                     Button({ host.webSearch(term) }) { Text("Tìm trên YouTube Music") }
-                                                    TextButton({ searchMusic(term) }) { Text("Thử lại") }
+                                                    TextButton({ searchMusic(term, tab == 0 && topic == "Tất cả") }) { Text("Thử lại") }
                                                 }
                                             }
                                         }
@@ -287,6 +338,33 @@ class LibraryController(private val host: AudioHost) {
                                             }
                                         }
                                     }
+                                } else if (tab == 0 && !showQueue) {
+                                    item {
+                                        Row(Modifier.fillMaxWidth().padding(end = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically) {
+                                            Box(Modifier.weight(1f)) { Heading("Chọn nhanh") }
+                                            TextButton({ startQueue(results, 0) }) { Text("Phát tất cả") }
+                                        }
+                                        QuickPicks(results.take(12), current) { startQueue(results, it) }
+                                    }
+                                    val cards = results.drop(12).ifEmpty { results }
+                                    item {
+                                        Heading(if (topic == "Tất cả") "Khám phá" else topic)
+                                        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                            itemsIndexed(cards, key = { _, song -> song.id }) { i, song ->
+                                                Column(Modifier.width(156.dp).clickable { startQueue(cards, i) }) {
+                                                    Cover(song, Modifier.size(156.dp))
+                                                    Caption(song.title, song.performer.name, Modifier.padding(top = 8.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    val history = recent.mapNotNull { restore(it) }
+                                    if (history.isNotEmpty()) {
+                                        item { Heading("Nghe lại") }
+                                        item { QuickPicks(history, current) { startQueue(history, it) } }
+                                    }
                                 } else {
                                     item {
                                         Row(Modifier.fillMaxWidth().padding(end = 12.dp),
@@ -299,7 +377,7 @@ class LibraryController(private val host: AudioHost) {
                                                     else -> album ?: if (filter == 0) "Trên iPhone" else filters[filter]
                                                 })
                                             }
-                                            if (!showQueue) IconButton({ queue = results.shuffled(); select(0) }) {
+                                            if (!showQueue) IconButton({ startQueue(results, 0, shuffle = true) }) {
                                                 Icon(LimusicIcons.Shuffle, "Phát ngẫu nhiên", tint = Rose)
                                             }
                                         }
@@ -307,8 +385,7 @@ class LibraryController(private val host: AudioHost) {
                                     itemsIndexed(results, key = { _, item -> item.id }) { i, item ->
                                         Row(Modifier.fillMaxWidth().clickable {
                                             focus.clearFocus()
-                                            queue = results
-                                            select(i)
+                                            if (showQueue) select(i) else startQueue(results, i)
                                         }.padding(start = 16.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                                             verticalAlignment = Alignment.CenterVertically) {
                                             Cover(item, Modifier.size(52.dp))
@@ -332,15 +409,29 @@ class LibraryController(private val host: AudioHost) {
                                     .height(2.dp).background(Rose))
                             }
                         }
-                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                            labels.forEachIndexed { i, name ->
-                                val active = tab == i && !showQueue
-                                Column(Modifier.weight(1f).clickable {
-                                    tab = i; showQueue = false; filter = 0; album = null
-                                }.padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Icon(icons[i], null, tint = if (active) Rose else Muted)
-                                    Text(name, color = if (active) Ink else Muted, fontSize = 12.sp)
-                                }
+                
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        NavigationBar(
+                            windowInsets = WindowInsets(0, 0, 0, 0),
+                            containerColor = MaterialTheme.colorScheme.background,
+                            tonalElevation = 0.dp,
+                        ) {
+                            labels.forEachIndexed { index, label ->
+                                val selected = index == tab && !showQueue
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { tab = index; showQueue = false; filter = 0; album = null; focus.clearFocus() },
+                                    icon = { Icon(icons[index], contentDescription = null) },
+                                    label = { Text(label, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    colors =
+                                        NavigationBarItemDefaults.colors(
+                                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                                            selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        ),
+                                )
                             }
                         }
                     } else {
@@ -348,13 +439,16 @@ class LibraryController(private val host: AudioHost) {
                             horizontalAlignment = Alignment.CenterHorizontally) {
                             Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween) {
-                                TextButton({ expanded = false }) { Text("Thu nhỏ") }
+                                PillIconButton(LimusicIcons.KeyboardArrowDown) { expanded = false }
                                 Text("Đang phát", fontWeight = FontWeight.Bold)
                                 IconButton({ expanded = false; showQueue = true }) {
                                     Icon(LimusicIcons.QueueMusic, "Hàng đợi")
                                 }
                             }
-                            Cover(current, Modifier.widthIn(max = 370.dp).fillMaxWidth().aspectRatio(1f))
+                            Cover(current, Modifier.widthIn(max = 370.dp).fillMaxWidth().aspectRatio(1f)
+                                .doubleTapToLike(liked = current.id in liked, onLike = {
+                                    if (current.id !in liked) favorite(current)
+                                }))
                             Spacer(Modifier.height(24.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Caption(current.title, current.performer.name, Modifier.weight(1f), large = true)
@@ -380,6 +474,29 @@ class LibraryController(private val host: AudioHost) {
         }
     }
 
+    // HomeScreen.QuickPicks uses four rows and a 256dp horizontal shelf.
+    @Composable
+    private fun QuickPicks(songs: List<Entry>, current: Entry?, choose: (Int) -> Unit) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val cardWidth = (maxWidth * 0.9f).coerceAtMost(450.dp)
+            LazyHorizontalGrid(
+                rows = GridCells.Fixed(minOf(4, songs.size)),
+                modifier = Modifier.height((64 * minOf(4, songs.size)).dp),
+                contentPadding = PaddingValues(horizontal = 16.dp)
+            ) {
+                gridItems(songs, key = { _, song -> song.id }) { i, song ->
+                    Row(Modifier.width(cardWidth).clickable { choose(i) },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Cover(song, Modifier.size(48.dp))
+                        Caption(song.title, song.performer.name, Modifier.weight(1f).padding(horizontal = 12.dp),
+                            song.id == current?.id)
+                        Heart(song)
+                    }
+                }
+            }
+        }
+    }
+
     @Composable
     private fun Cover(item: Entry?, modifier: Modifier) {
         val image = remember(item?.id, item?.let { covers[it.id] }) {
@@ -393,11 +510,11 @@ class LibraryController(private val host: AudioHost) {
     }
 }
 
-private val Night = Color(0xFF0C090C)
-private val CardBg = Color(0xFF1D161D)
-private val Rose = Color(0xFFFF2056)
-private val Ink = Color(0xFFFAFAFA)
-private val Muted = Color(0xFFA89EA8)
+private val Night = LimusicDark.background
+private val CardBg = LimusicDark.card
+private val Rose = LimusicDark.primary
+private val Ink = LimusicDark.foreground
+private val Muted = LimusicDark.mutedForeground
 
 private fun Entry.seed() = record.name.ifBlank { title }
 
