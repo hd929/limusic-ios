@@ -8,6 +8,8 @@ import LiMusicKit
 @main
 final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPickerDelegate {
     var window: UIWindow?
+    private lazy var playbackHost = PlaybackHost()
+    private var retryTrack: (String, String, String)?
     private lazy var library = LibraryController(host: self)
     let player = AVPlayer()
     private let session = AVAudioSession.sharedInstance()
@@ -22,12 +24,14 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         let window = UIWindow(frame: UIScreen.main.bounds)
         self.window = window
-        window.rootViewController = library.screen()
+        playbackHost.mount(library.screen())
+        window.rootViewController = playbackHost
         window.makeKeyAndVisible()
         configureControls()
         clock = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2),
                                                queue: .main) { [weak self] _ in self?.refresh(publish: false) }
         let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(failedToEnd), name: .AVPlayerItemFailedToPlayToEndTime, object: nil)
         center.addObserver(self, selector: #selector(end), name: .AVPlayerItemDidPlayToEndTime, object: nil)
         center.addObserver(self, selector: #selector(interruption), name: AVAudioSession.interruptionNotification, object: session)
         center.addObserver(self, selector: #selector(route), name: AVAudioSession.routeChangeNotification, object: session)
@@ -115,8 +119,6 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
     private var startupDeadline: Task<Void, Never>?
     private var selectedVideo: String?
     private var waitingForStream = false
-    private var webOnly = false
-
     func search(query: String, home: Bool) {
         searchJob?.cancel()
         guard !query.isEmpty else { return }
@@ -154,34 +156,40 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
         }
     }
 
-    func webSearch(query: String) {
-        streamJob?.cancel()
-        if waitingForStream { webOnly = true; library.report(message: "") }
-        waitingForStream = false
-        presentMusic(MusicBrowser(query: query))
-    }
-
-    private func presentMusic(_ page: MusicBrowser) {
-        guard let root = window?.rootViewController, root.presentedViewController == nil else { return }
+    private func fallback(_ id: String) {
+        guard selectedVideo == id, playbackHost.inline == nil else { return }
         startupDeadline?.cancel()
-        pause()
+        waitingForStream = false
+        observation = nil
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        requestedPlayback = false
         resumeAfterInterruption = false
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        let nav = UINavigationController(rootViewController: page)
-        nav.overrideUserInterfaceStyle = .dark
-        root.present(nav, animated: true)
-    }
-
-    private func fallback(_ id: String) {
-        guard selectedVideo == id else { return }
-        waitingForStream = false
-        startupDeadline?.cancel()
-        webOnly = true
-        observation = nil
-        player.replaceCurrentItem(with: nil)
         library.update(active: false, elapsed: 0, length: 0)
-        library.report(message: "Bài này phát bằng trình phát YouTube. Nhấn phát để mở lại.")
-        presentMusic(MusicBrowser(query: "", video: id))
+        library.inlineMode(enabled: true)
+        library.report(message: "")
+        let embedded = InlinePlayer(video: id)
+        embedded.progress = { [weak self] playing, time, length in
+            self?.library.update(active: playing, elapsed: time, length: length)
+        }
+        embedded.message = { [weak self] in self?.library.report(message: $0) }
+        embedded.finished = { [weak self, weak embedded] in
+            DispatchQueue.main.async {
+                guard let self, let embedded, self.selectedVideo == id, self.playbackHost.inline === embedded else { return }
+                _ = self.library.trackEnded()
+            }
+        }
+        embedded.failed = { [weak self, weak embedded] in
+            DispatchQueue.main.async {
+                guard let self, let embedded, self.playbackHost.inline === embedded else { return }
+                self.playbackHost.clear()
+                self.library.inlineMode(enabled: false)
+                self.library.update(active: false, elapsed: 0, length: 0)
+                self.library.report(message: "YouTube không phát được bài này. Nhấn phát để thử lại hoặc chọn bài khác.")
+            }
+        }
+        playbackHost.show(embedded)
     }
 
     func start(id: String, title: String, artist: String) {
@@ -193,7 +201,9 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
         resumeAfterInterruption = false
         player.replaceCurrentItem(with: nil)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        webOnly = false
+        playbackHost.clear()
+        library.inlineMode(enabled: false)
+        retryTrack = nil
         waitingForStream = false
         selectedVideo = nil
         guard id.hasPrefix("yt:"), MusicCatalog.valid(String(id.dropFirst(3))) else {
@@ -202,6 +212,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
         }
         let video = String(id.dropFirst(3))
         selectedVideo = video
+        retryTrack = (id, title, artist)
         waitingForStream = true
         library.report(message: "Đang kết nối YouTube Music…")
         streamJob = Task { @MainActor in
@@ -212,7 +223,7 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
             library.report(message: "")
             loadTrack(url, title, artist)
             startupDeadline = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 12_000_000_000)
+                try? await Task.sleep(nanoseconds: 7_000_000_000)
                 guard !Task.isCancelled, let self, self.selectedVideo == video,
                       self.requestedPlayback, self.player.currentTime().seconds < 0.1 else { return }
                 self.fallback(video)
@@ -249,20 +260,28 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
     }
 
     private func pause() {
+        playbackHost.inline?.pause()
         requestedPlayback = false
         player.pause()
         refresh()
     }
 
     func toggle() {
-        if let video = selectedVideo, webOnly {
-            fallback(video)
-        } else if !waitingForStream, player.currentItem != nil {
+        if let inline = playbackHost.inline {
+            inline.toggle()
+        } else if waitingForStream {
+            streamJob?.cancel()
+            waitingForStream = false
+            library.report(message: "")
+        } else if player.currentItem == nil, let track = retryTrack {
+            start(id: track.0, title: track.1, artist: track.2)
+        } else if player.currentItem != nil {
             player.rate == 0 ? play() : pause()
         }
     }
 
     func seek(seconds: Double) {
+        if let inline = playbackHost.inline { inline.seek(seconds); return }
         guard seconds.isFinite, let total = player.currentItem?.duration.seconds, total.isFinite else { return }
         player.seek(to: CMTime(seconds: min(total, max(0, seconds)), preferredTimescale: 600)) { [weak self] finished in
             if finished { DispatchQueue.main.async { self?.refresh() } }
@@ -281,6 +300,13 @@ final class App: UIResponder, UIApplicationDelegate, AudioHost, UIDocumentPicker
         metadata[MPNowPlayingInfoPropertyPlaybackRate] = player.rate
         if duration.isFinite { metadata[MPMediaItemPropertyPlaybackDuration] = duration }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = metadata
+    }
+
+    @objc private func failedToEnd(_ note: Notification) {
+        guard let item = note.object as? AVPlayerItem else { return }
+        DispatchQueue.main.async {
+            if item === self.player.currentItem, let id = self.selectedVideo { self.fallback(id) }
+        }
     }
 
     @objc private func end(_ note: Notification) {

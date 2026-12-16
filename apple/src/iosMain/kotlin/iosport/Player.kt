@@ -38,7 +38,6 @@ import com.simohypers.limusic.ui.icon.*
 
 interface AudioHost {
     fun search(query: String, home: Boolean)
-    fun webSearch(query: String)
     fun localHour(): Int
     fun artwork(id: String): String?
     fun pick()
@@ -99,6 +98,9 @@ class LibraryController(private val host: AudioHost) {
     }
 
     fun report(message: String) { error = message }
+
+    private var embedded by mutableStateOf(false)
+    fun inlineMode(enabled: Boolean) { embedded = enabled }
 
     fun update(active: Boolean, elapsed: Double, length: Double) {
         playing = active
@@ -278,7 +280,7 @@ class LibraryController(private val host: AudioHost) {
                                 }
                             }
                         }
-                        if (error.isNotEmpty()) Text(error, Modifier.padding(16.dp), color = Rose)
+                        if (error.isNotEmpty()) Text(error, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Rose, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         key(tab, filter, term, album, showQueue) {
                             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 14.dp)) {
                                 if (!showQueue && tab == 2 && album == null && filter == 0 && albums.isNotEmpty()) {
@@ -311,7 +313,7 @@ class LibraryController(private val host: AudioHost) {
                                                     else -> "Không tìm thấy bài hát"
                                                 }, fontWeight = FontWeight.Bold)
                                                 if (term.isNotBlank()) {
-                                                    Button({ host.webSearch(term) }) { Text("Tìm trên YouTube Music") }
+
                                                     TextButton({ searchMusic(term, tab == 0 && topic == "Tất cả") }) { Text("Thử lại") }
                                                 }
                                             }
@@ -440,12 +442,12 @@ class LibraryController(private val host: AudioHost) {
                             Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween) {
                                 PillIconButton(LimusicIcons.KeyboardArrowDown) { expanded = false }
-                                Text("Đang phát", fontWeight = FontWeight.Bold)
+                                Text(if (embedded) "YouTube" else "Đang phát", fontWeight = FontWeight.Bold)
                                 IconButton({ expanded = false; showQueue = true }) {
                                     Icon(LimusicIcons.QueueMusic, "Hàng đợi")
                                 }
                             }
-                            Cover(current, Modifier.widthIn(max = 370.dp).fillMaxWidth().aspectRatio(1f)
+                            if (!embedded) Cover(current, Modifier.widthIn(max = 370.dp).fillMaxWidth().aspectRatio(1f)
                                 .doubleTapToLike(liked = current.id in liked, onLike = {
                                     if (current.id !in liked) favorite(current)
                                 }))

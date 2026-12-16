@@ -21,6 +21,14 @@ import FoundationNetworking
         ]]
         let cards = try MusicCatalog.songs(["contents": ["items": [tile, tile]]])
         precondition(cards.count == 1 && cards[0].title == "Bài hát")
+        let muxed: MusicCatalog.Object = ["playabilityStatus":["status":"OK"],"streamingData":["formats":[
+            ["mimeType":"video/mp4; codecs=\"avc1\"","url":"https://test.googlevideo.com/silent"],
+            ["mimeType":"video/mp4; codecs=\"avc1, mp4a.40.2\"","url":"https://test.googlevideo.com/withaudio"]]]]
+        precondition(MusicCatalog.playable(muxed)?.lastPathComponent == "withaudio")
+        let hls: MusicCatalog.Object = ["playabilityStatus":["status":"OK"],"streamingData":["hlsManifestUrl":"https://test.googlevideo.com/stream.m3u8"]]
+        precondition(MusicCatalog.playable(hls)?.pathExtension == "m3u8")
+        precondition(PlayerDocument.html("bad").isEmpty)
+        try PlayerDocument.html("abc12345678").write(toFile: "/tmp/limusic-inline.html", atomically: true, encoding: .utf8)
         print("Catalog fixtures passed")
         do {
             let home = try await MusicCatalog.home()
@@ -36,7 +44,7 @@ import FoundationNetworking
             let (page, embedResponse) = try await URLSession.shared.data(for: embedRequest)
             print("Embed HTTP \((embedResponse as? HTTPURLResponse)?.statusCode ?? 0), player markup: \(String(decoding: page, as: UTF8.self).contains("player"))")
             guard let url = try await MusicCatalog.stream(song.id) else {
-                print("Direct URL unavailable, web player required")
+                print("Direct URL unavailable, inline player required")
                 return
             }
             var request = URLRequest(url: url)

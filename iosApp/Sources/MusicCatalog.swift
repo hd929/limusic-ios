@@ -23,7 +23,7 @@ enum MusicCatalog {
     static func post(_ method: String, _ fields: Object) async throws -> Object {
         var request = URLRequest(url: URL(string: origin + "/youtubei/v1/" + method + "?prettyPrint=false")!)
         request.httpMethod = "POST"
-        request.timeoutInterval = 12
+        request.timeoutInterval = method == "player" ? 4 : 12
         request.httpShouldHandleCookies = false
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(origin, forHTTPHeaderField: "Origin")
@@ -126,6 +126,13 @@ enum MusicCatalog {
         for format in formats where (format["mimeType"] as? String)?.hasPrefix("audio/mp4") == true {
             if let url = trusted(format["url"]) { return url }
         }
-        return trusted(data["hlsManifestUrl"])
+        if let playlist = trusted(data["hlsManifestUrl"]) { return playlist }
+        // Progressive MP4 carries both tracks. Never use a video-only adaptive format.
+        for format in data["formats"] as? [Object] ?? [] {
+            guard let mime = format["mimeType"] as? String, mime.hasPrefix("video/mp4"),
+                  mime.contains("mp4a"), let url = trusted(format["url"]) else { continue }
+            return url
+        }
+        return nil
     }
 }
