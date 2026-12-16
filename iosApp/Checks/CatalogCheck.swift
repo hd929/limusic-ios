@@ -29,6 +29,14 @@ import FoundationNetworking
         precondition(MusicCatalog.playable(hls)?.pathExtension == "m3u8")
         precondition(PlayerDocument.html("bad").isEmpty)
         try PlayerDocument.html("abc12345678").write(toFile: "/tmp/limusic-inline.html", atomically: true, encoding: .utf8)
+        let variants: MusicCatalog.Object = ["playabilityStatus":["status":"OK"],
+            "streamingData":["adaptiveFormats":[
+                ["mimeType":"audio/mp4","url":"https://test.googlevideo.com/low","bitrate":64000],
+                ["mimeType":"audio/mp4","url":"https://test.googlevideo.com/high","bitrate":128000],
+                ["mimeType":"audio/mp4","url":"https://test.googlevideo.com/high","bitrate":128000]],
+                "hlsManifestUrl":"https://test.googlevideo.com/playlist"]]
+        precondition(MusicCatalog.candidates(variants).map { $0.lastPathComponent } == ["high","playlist","low"])
+        precondition(MusicCatalog.candidates(["playabilityStatus":["status":"LOGIN_REQUIRED"],"streamingData":variants["streamingData"]!]).isEmpty)
         print("Catalog fixtures passed")
         do {
             let home = try await MusicCatalog.home()
@@ -43,7 +51,15 @@ import FoundationNetworking
             embedRequest.setValue("https://io.github.hd929.limusic/", forHTTPHeaderField: "Referer")
             let (page, embedResponse) = try await URLSession.shared.data(for: embedRequest)
             print("Embed HTTP \((embedResponse as? HTTPURLResponse)?.statusCode ?? 0), player markup: \(String(decoding: page, as: UTF8.self).contains("player"))")
-            guard let url = try await MusicCatalog.stream(song.id) else {
+            var direct: URL?
+            var checked = 0
+            for item in songs.prefix(3) {
+                let sources = try await MusicCatalog.streams(item.id)
+                checked += 1
+                if let first = sources.first { direct = first; break }
+            }
+            print("Direct tracks checked \(checked)")
+            guard let url = direct else {
                 print("Direct URL unavailable, inline player required")
                 return
             }

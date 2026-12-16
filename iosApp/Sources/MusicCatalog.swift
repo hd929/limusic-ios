@@ -20,18 +20,28 @@ enum MusicCatalog {
         id.utf8.count == 11 && id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil
     }
 
-    static func post(_ method: String, _ fields: Object) async throws -> Object {
-        var request = URLRequest(url: URL(string: origin + "/youtubei/v1/" + method + "?prettyPrint=false")!)
+    static func post(_ method: String, _ fields: Object, iphone: Bool = false) async throws -> Object {
+        let server = iphone ? "https://www.youtube.com" : origin
+        var request = URLRequest(url: URL(string: server + "/youtubei/v1/" + method + "?prettyPrint=false")!)
         request.httpMethod = "POST"
         request.timeoutInterval = method == "player" ? 4 : 12
         request.httpShouldHandleCookies = false
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(origin, forHTTPHeaderField: "Origin")
-        request.setValue(origin + "/", forHTTPHeaderField: "Referer")
+        request.setValue(server, forHTTPHeaderField: "Origin")
+        request.setValue(server + "/", forHTTPHeaderField: "Referer")
         request.setValue("67", forHTTPHeaderField: "X-YouTube-Client-Name")
         request.setValue(version, forHTTPHeaderField: "X-YouTube-Client-Version")
         var body = fields
         body["context"] = ["client": ["clientName": "WEB_REMIX", "clientVersion": version, "hl": "vi", "gl": "VN"]]
+        if iphone {
+            // The IOS client profile in the upstream YouTubeClient.kt. Only use
+            // public media URLs returned with an OK playback status.
+            let release = "19.45.4"
+            request.setValue("5", forHTTPHeaderField: "X-YouTube-Client-Name")
+            request.setValue(release, forHTTPHeaderField: "X-YouTube-Client-Version")
+            body["context"] = ["client": ["clientName": "IOS", "clientVersion": release,
+                "osName": "iPhone", "hl": "vi", "gl": "VN"]]
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200,
@@ -106,15 +116,23 @@ enum MusicCatalog {
         return songs
     }
 
-    static func stream(_ id: String) async throws -> URL? {
-        guard valid(id) else { return nil }
+    static func streams(_ id: String) async throws -> [URL] {
+        guard valid(id) else { return [] }
         let root = try await post("player", ["videoId": id])
-        return playable(root)
+        let urls = candidates(root)
+        guard urls.isEmpty, !Task.isCancelled,
+              let status = root["playabilityStatus"] as? Object,
+              status["status"] as? String == "OK" else { return urls }
+        let mobile = try await post("player", ["videoId": id], iphone: true)
+        return candidates(mobile)
     }
 
-    static func playable(_ root: Object) -> URL? {
+    static func playable(_ root: Object) -> URL? { candidates(root).first }
+
+    static func candidates(_ root: Object) -> [URL] {
         guard let status = root["playabilityStatus"] as? Object, status["status"] as? String == "OK",
-              let data = root["streamingData"] as? Object else { return nil }
+              let data = root["streamingData"] as? Object else { return [] }
+        var urls = [URL]()
         func trusted(_ value: Any?) -> URL? {
             guard let s = value as? String, let u = URL(string: s), u.scheme == "https",
                   u.host?.hasSuffix(".googlevideo.com") == true else { return nil }
@@ -124,15 +142,15 @@ enum MusicCatalog {
             ($0["bitrate"] as? Int ?? 0) > ($1["bitrate"] as? Int ?? 0)
         }
         for format in formats where (format["mimeType"] as? String)?.hasPrefix("audio/mp4") == true {
-            if let url = trusted(format["url"]) { return url }
+            if let url = trusted(format["url"]), !urls.contains(url) { urls.append(url) }
         }
-        if let playlist = trusted(data["hlsManifestUrl"]) { return playlist }
+        if let playlist = trusted(data["hlsManifestUrl"]), !urls.contains(playlist) { urls.insert(playlist, at: min(1, urls.count)) }
         // Progressive MP4 carries both tracks. Never use a video-only adaptive format.
         for format in data["formats"] as? [Object] ?? [] {
             guard let mime = format["mimeType"] as? String, mime.hasPrefix("video/mp4"),
                   mime.contains("mp4a"), let url = trusted(format["url"]) else { continue }
-            return url
+            if !urls.contains(url) { urls.append(url) }
         }
-        return nil
+        return urls
     }
 }

@@ -69,7 +69,7 @@ final class InlinePlayer: NSObject, WKScriptMessageHandler, WKNavigationDelegate
     var progress: ((Bool, Double, Double) -> Void)?
     var message: ((String) -> Void)?
     var finished: (() -> Void)?
-    var failed: (() -> Void)?
+    var failed: ((String) -> Void)?
 
     init(video: String) {
         self.video = video
@@ -87,12 +87,12 @@ final class InlinePlayer: NSObject, WKScriptMessageHandler, WKNavigationDelegate
 
     func load() {
         guard MusicCatalog.valid(video), let bundle = Bundle.main.bundleIdentifier,
-              let origin = URL(string: "https://\(bundle.lowercased())/") else { failed?(); return }
+              let origin = URL(string: "https://\(bundle.lowercased())/") else { failed?("Không thể tải trình phát."); return }
         view.loadHTMLString(PlayerDocument.html(video), baseURL: origin)
         deadline = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 15_000_000_000)
             guard !Task.isCancelled else { return }
-            self?.failed?()
+            self?.failed?("Không thể tải trình phát.")
         }
     }
 
@@ -112,22 +112,30 @@ final class InlinePlayer: NSObject, WKScriptMessageHandler, WKNavigationDelegate
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        if active { failed?() }
+        if active { failed?("Không thể tải trình phát.") }
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive event: WKScriptMessage) {
         guard active, event.frameInfo.isMainFrame, let data = event.body as? [String: Any],
               let kind = data["kind"] as? String else { return }
-        deadline?.cancel()
         switch kind {
-        case "error": failed?()
-        case "blocked": message?("Chạm nút phát trong khung nhạc để bắt đầu.")
+        case "error":
+            deadline?.cancel()
+            switch data["code"] as? Int ?? 0 {
+            case 101, 150: failed?("Chủ sở hữu không cho phép phát bài này trong ứng dụng.")
+            case 100: failed?("Bài hát đã bị gỡ hoặc đặt ở chế độ riêng tư.")
+            case 153: failed?("YouTube không xác nhận được ứng dụng.")
+            case -1: failed?("Kết nối quá chậm hoặc luồng nhạc bị gián đoạn.")
+            default: failed?("YouTube không phát được bài này.")
+            }
+        case "blocked": deadline?.cancel(); message?("Chạm nút phát trong khung nhạc để bắt đầu.")
         case "state":
             guard let state = data["state"] as? Int,
                   let time = data["time"] as? Double, let duration = data["duration"] as? Double,
                   time.isFinite, duration.isFinite else { return }
+            if state == 1 || state == 2 { deadline?.cancel() }
             if state == 1 { ended = false; message?("") }
-            progress?(state == 1, max(0, time), max(0, duration))
+            progress?(state == 1 && time > 0, max(0, time), max(0, duration))
             if state == 0 && !ended { ended = true; finished?() }
         default: break
         }

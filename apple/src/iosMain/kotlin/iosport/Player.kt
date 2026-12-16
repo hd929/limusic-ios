@@ -42,6 +42,7 @@ interface AudioHost {
     fun artwork(id: String): String?
     fun pick()
     fun start(id: String, title: String, artist: String)
+    fun stopPlayback()
     fun toggle()
     fun seek(seconds: Double)
 }
@@ -102,7 +103,30 @@ class LibraryController(private val host: AudioHost) {
     private var embedded by mutableStateOf(false)
     fun inlineMode(enabled: Boolean) { embedded = enabled }
 
+    private var connecting by mutableStateOf(false)
+    private var recorded = false
+    fun loading(active: Boolean) { connecting = active }
+
+    private fun closePlayer() {
+        host.stopPlayback()
+        queue = emptyList()
+        originalOrder = emptyList()
+        index = -1
+        playing = false
+        connecting = false
+        embedded = false
+        error = ""
+    }
+
     fun update(active: Boolean, elapsed: Double, length: Double) {
+        if (active && elapsed > 0 && !recorded) {
+            queue.getOrNull(index)?.let { item ->
+                persist(item)
+                recent = (listOf(item.id) + (recent - item.id)).take(40)
+                prefs.setObject(recent, forKey = "recent")
+                recorded = true
+            }
+        }
         playing = active
         position = elapsed
         duration = length
@@ -141,9 +165,7 @@ class LibraryController(private val host: AudioHost) {
         error = ""
         update(false, 0.0, 0.0)
         val item = queue[i]
-        persist(item)
-        recent = (listOf(item.id) + (recent - item.id)).take(40)
-        prefs.setObject(recent, forKey = "recent")
+        recorded = false
         host.start(item.id, item.title, item.performer.name)
     }
 
@@ -167,7 +189,11 @@ class LibraryController(private val host: AudioHost) {
     @Composable
     private fun Transport(large: Boolean) {
         if (!large) {
-            PlayPauseButton(playing, onClick = { host.toggle() })
+            if (connecting) {
+                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                }
+            } else PlayPauseButton(playing, onClick = { host.toggle() })
             IconButton({ move(1) }, enabled = nextIndex(index, queue.size, 1, repeatMode) != null) {
                 Icon(LimusicIcons.SkipNext, "Bài tiếp")
             }
@@ -406,6 +432,9 @@ class LibraryController(private val host: AudioHost) {
                                     Cover(current, Modifier.size(46.dp))
                                     Caption(current.title, current.performer.name, Modifier.weight(1f).padding(horizontal = 10.dp))
                                     Transport(false)
+                                    IconButton({ showQueue = false; closePlayer() }, Modifier.size(40.dp)) {
+                                        Text("×", fontSize = 26.sp, color = Muted)
+                                    }
                                 }
                                 if (duration > 0) Box(Modifier.fillMaxWidth((position / duration).toFloat().coerceIn(0f, 1f))
                                     .height(2.dp).background(Rose))
@@ -442,7 +471,7 @@ class LibraryController(private val host: AudioHost) {
                             Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween) {
                                 PillIconButton(LimusicIcons.KeyboardArrowDown) { expanded = false }
-                                Text(if (embedded) "YouTube" else "Đang phát", fontWeight = FontWeight.Bold)
+                                Text(when { connecting -> "Đang tải…"; embedded -> "YouTube"; playing -> "Đang phát"; else -> "Tạm dừng" }, fontWeight = FontWeight.Bold)
                                 IconButton({ expanded = false; showQueue = true }) {
                                     Icon(LimusicIcons.QueueMusic, "Hàng đợi")
                                 }
@@ -456,6 +485,7 @@ class LibraryController(private val host: AudioHost) {
                                 Caption(current.title, current.performer.name, Modifier.weight(1f), large = true)
                                 Heart(current)
                             }
+                            if (connecting) LinearProgressIndicator(Modifier.fillMaxWidth())
                             if (error.isNotEmpty()) Text(error, color = Rose)
                             var drag by remember(current) { mutableStateOf<Float?>(null) }
                             Slider(value = drag ?: if (duration > 0) (position / duration).toFloat().coerceIn(0f, 1f) else 0f,
