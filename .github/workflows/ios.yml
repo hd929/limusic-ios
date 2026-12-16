@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ios-music-refs/heads/ios/simulator
+  group: limusic-iphone-release
   cancel-in-progress: true
 jobs:
   catalog:
@@ -57,7 +57,7 @@ jobs:
           test ! -e "$app/iosApp.debug.dylib"
           test ! -e "$app/__preview.dylib"
           test -f "$app/Assets.car"
-          lipo -verify_arch arm64 "$app/iosApp"
+          lipo "$app/iosApp" -verify_arch arm64
           xcrun vtool -show-build "$app/iosApp"
           zip -qry LiMusic-iPhone-Release.ipa Payload
           unzip -tq LiMusic-iPhone-Release.ipa
